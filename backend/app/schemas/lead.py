@@ -1,0 +1,166 @@
+"""Request and response shapes for leads.
+
+String limits mirror the column widths, so an over-long value is a 422 that
+names the field rather than a database error (or, on SQLite, silent acceptance).
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import date, datetime
+from typing import Annotated, Any, Literal
+
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+
+from app.models.enums import LeadSource, LeadStatus
+
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _check_email(value: str) -> str:
+    if value and not _EMAIL.match(value):
+        raise ValueError("is not a valid email address")
+    return value.lower()
+
+
+def _text(max_length: int):
+    return Annotated[str, StringConstraints(strip_whitespace=True, max_length=max_length)]
+
+
+Short = _text(200)
+Line = _text(300)
+Long = _text(20_000)
+Phone = _text(60)
+Email = Annotated[_text(320), AfterValidator(_check_email)]
+Handle = Annotated[Short, AfterValidator(lambda v: v.lstrip("@"))]
+Platform = Annotated[
+    str, StringConstraints(strip_whitespace=True, to_lower=True, max_length=32)
+]
+Score = Annotated[float, Field(ge=0, le=100)]
+Money = Annotated[float, Field(ge=0, le=1e12)]
+
+
+class LeadFields(BaseModel):
+    name: Short = ""
+    handle: Handle = ""
+    email: Email = ""
+    phone: Phone = ""
+    company: Short = ""
+    location: Short = ""
+    platform: Platform = ""
+    message: Long = ""
+    interest: Line = ""
+    owner: Short = ""
+    notes: Long = ""
+    next_action: Line = ""
+    next_action_due: date | None = None
+    value_estimate: Money | None = None
+
+
+class LeadCreate(LeadFields):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    source: LeadSource = LeadSource.MANUAL
+    score: Score = 0.0
+
+
+class LeadUpdate(BaseModel):
+    """Only the fields sent are changed."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)] | None = None
+    handle: Handle | None = None
+    email: Email | None = None
+    phone: Phone | None = None
+    company: Short | None = None
+    location: Short | None = None
+    platform: Platform | None = None
+    interest: Line | None = None
+    owner: Short | None = None
+    notes: Long | None = None
+    next_action: Line | None = None
+    next_action_due: date | None = None
+    value_estimate: Money | None = None
+    score: Score | None = None
+
+
+class StatusRequest(BaseModel):
+    status: LeadStatus
+    reason: _text(2000) = ""
+
+
+class ActivityCreate(BaseModel):
+    kind: Literal["note", "call", "email", "meeting"] = "note"
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10_000)]
+
+
+class ActivityOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    lead_id: int
+    kind: str
+    body: str
+    actor_label: str
+    meta: dict[str, Any] = {}
+    occurred_at: datetime
+
+
+class LeadOut(LeadFields):
+    model_config = ConfigDict(from_attributes=True)
+    # Responses echo stored data as-is: rows imported from elsewhere may predate
+    # today's validation, and one odd row must not turn a whole list into a 500.
+    email: str = ""
+    handle: str = ""
+    platform: str = ""
+    value_estimate: float | None = None
+
+    id: int
+    external_ref: str | None = None
+    source: str
+    status: str
+    score: float
+    score_reason: str = ""
+    qualified_by: str = ""
+    qualified_at: datetime | None = None
+    disqualified_reason: str = ""
+    lost_reason: str = ""
+    converted_at: datetime | None = None
+    last_contacted_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class LeadDetail(LeadOut):
+    activities: list[ActivityOut] = []
+
+
+class LeadPage(BaseModel):
+    items: list[LeadOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class IntakeItem(BaseModel):
+    """One inbound signal from another system — a triaged comment, DM, form fill."""
+
+    external_ref: _text(200) = ""
+    name: Short = ""
+    handle: Handle = ""
+    email: Email = ""
+    phone: Phone = ""
+    company: Short = ""
+    location: Short = ""
+    platform: Platform = ""
+    #: How it arrived; maps onto the lead's source.
+    kind: Literal["comment", "message", "email", "web_form"] = "comment"
+    message: Long = ""
+    interest: Line = ""
+    score: Score = 0.0
+    score_reason: _text(2000) = ""
+    #: Upstream triage label. "lead" promotes regardless of score.
+    category: _text(32) = ""
+    analysis: dict[str, Any] = {}
+    received_at: datetime | None = None
+
+
+class IntakeRequest(BaseModel):
+    items: list[IntakeItem] = Field(min_length=1, max_length=500)

@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+
+from sqlalchemy import JSON, Date, DateTime, Float, ForeignKey, Index, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base, IdMixin, TimestampMixin, utcnow
+from app.models.enums import ActivityKind, LeadSource, LeadStatus
+
+
+class Lead(Base, IdMixin, TimestampMixin):
+    """A person who showed buying intent.
+
+    A lead is a *person* with a state that outlives any single message: they can
+    comment three times, DM once, and still be one lead moving through one
+    funnel. Individual touches live in `LeadActivity`.
+    """
+
+    __tablename__ = "leads"
+    __table_args__ = (
+        # One lead per upstream record, so intake and imports can be re-run
+        # safely. NULLs are distinct, so leads without a ref are unaffected.
+        Index("uq_leads_org_external_ref", "organization_id", "external_ref", unique=True),
+    )
+
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    #: Id of the record that created this lead in another system, when there
+    #: was one — e.g. "marketing-os:engagement:412".
+    external_ref: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+    name: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    handle: Mapped[str] = mapped_column(String(200), default="", nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(320), default="", nullable=False, index=True)
+    phone: Mapped[str] = mapped_column(String(60), default="", nullable=False)
+    company: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    location: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+
+    platform: Mapped[str] = mapped_column(String(32), default="", nullable=False, index=True)
+    source: Mapped[str] = mapped_column(String(32), default=LeadSource.MANUAL, nullable=False)
+    #: What they actually said — the evidence behind the score.
+    message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    interest: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+
+    status: Mapped[str] = mapped_column(
+        String(32), default=LeadStatus.NEW, nullable=False, index=True
+    )
+    #: 0-100. The AI's (or the importer's) read on intent; a human can override it.
+    score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    score_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    #: Set when a person makes the qualification call, so AI and human are distinguishable.
+    qualified_by: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    qualified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    disqualified_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    lost_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    converted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    owner: Mapped[str] = mapped_column(String(200), default="", nullable=False, index=True)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    next_action: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    next_action_due: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    last_contacted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    value_estimate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    ai_analysis: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+    activities: Mapped[list[LeadActivity]] = relationship(
+        back_populates="lead",
+        cascade="all, delete-orphan",
+        order_by="LeadActivity.occurred_at.desc(), LeadActivity.id.desc()",
+    )
+
+
+class LeadActivity(Base, IdMixin):
+    """One entry on a lead's timeline: a logged touch or a recorded change.
+
+    Doubles as the audit trail — every status change lands here with who did it.
+    """
+
+    __tablename__ = "lead_activities"
+
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    lead_id: Mapped[int] = mapped_column(
+        ForeignKey("leads.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    kind: Mapped[str] = mapped_column(String(32), default=ActivityKind.NOTE, nullable=False)
+    body: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    actor_label: Mapped[str] = mapped_column(String(200), default="system", nullable=False)
+    meta: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    #: The upstream record behind this entry, when it came from intake. Lets a
+    #: message merged into an existing lead be recognised if it is sent again.
+    external_ref: Mapped[str | None] = mapped_column(String(200), nullable=True, index=True)
+    occurred_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, nullable=False, index=True
+    )
+
+    lead: Mapped[Lead] = relationship(back_populates="activities")

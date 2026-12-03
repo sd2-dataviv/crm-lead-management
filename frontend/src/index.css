@@ -1,0 +1,460 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Theme tokens.
+ *
+ * The `ink` scale is semantic, not literal: ink-50 is always the faintest
+ * surface tone and ink-900 always the strongest text colour. In dark mode the
+ * two ends swap places in absolute terms, which is what lets the entire app
+ * re-theme without touching markup — `text-ink-900` stays "the readable one".
+ *
+ * Values are space-separated RGB channels so Tailwind's `/opacity` modifier
+ * keeps working (`bg-ink-900/60`).
+ */
+@layer base {
+  :root {
+    color-scheme: light;
+
+    --ink-50: 247 248 250;
+    --ink-100: 238 240 244;
+    --ink-200: 226 229 235;
+    --ink-300: 190 196 207;
+    --ink-400: 140 148 163;
+    --ink-500: 104 113 130;
+    --ink-600: 80 89 105;
+    --ink-700: 60 68 82;
+    --ink-800: 42 48 60;
+    --ink-900: 16 24 40;
+    --ink-950: 10 14 24;
+
+    /* Warm amber-orange, taken from the reference dashboard. */
+    --brand-50: 255 243 233;
+    --brand-100: 255 228 206;
+    --brand-200: 254 199 152;
+    --brand-300: 253 167 99;
+    --brand-400: 251 136 51;
+    --brand-500: 249 115 22;
+    --brand-600: 234 88 12;
+    --brand-700: 194 65 12;
+    --brand-800: 154 52 18;
+    --brand-900: 124 45 18;
+    --brand-950: 67 20 7;
+
+    /* Light is clean white: white page, white cards, white sidebar. Cards are
+       separated from the page by their hairline and shadow, not by tone. */
+    --page: 255 255 255;
+    --surface: 255 255 255;
+    --raised: 248 249 251;
+    --sidebar: 255 255 255;
+    --hairline: 229 231 235;
+
+    /* Metric hues — near-monochrome. Orange carries the identity; the others
+       are desaturated so seven cards read as one palette. No red in the set:
+       red is reserved for failure, so a metric drawn in it reads as an alarm. */
+    --views-50: 255 243 233;   --views-400: 251 146 60;  --views-500: 234 122 40;  --views-600: 200 96 26;
+    --reachc-50: 240 246 250;  --reachc-400: 148 174 194; --reachc-500: 116 146 170; --reachc-600: 88 116 140;
+    --engage-50: 238 247 242;  --engage-400: 122 178 152; --engage-500: 90 150 124; --engage-600: 66 120 98;
+    --profile-50: 245 242 248; --profile-400: 168 152 190; --profile-500: 138 120 165; --profile-600: 112 96 138;
+    --follow-50: 252 246 232;  --follow-400: 213 172 106; --follow-500: 190 148 82;  --follow-600: 160 122 62;
+    --watch-50: 238 246 247;   --watch-400: 130 174 180;  --watch-500: 100 148 156;  --watch-600: 76 120 128;
+
+    /* Glass: the translucency of a card, and of the hairline around it.
+       In light mode cards are solid white (op 1); only dark mode is glassy. */
+    --glass-bg: 255 255 255;
+    --glass-op: 1;
+    --glass-line: 16 24 40;
+    --glass-line-op: 0.10;
+    /* The two ambient blooms behind everything — off in light mode. */
+    --bloom-a: 234 122 40;
+    --bloom-a-op: 0;
+    --bloom-b: 116 146 170;
+    --bloom-b-op: 0;
+
+    /* Fills for controls and nested panels. Spelled out per theme because a
+       multiple of glass-op stops meaning anything once glass-op is 1: a hover
+       at "1.6x white" is still white. Dark derives them from glass-op below. */
+    --fill-inset: rgb(var(--raised));
+    --fill-control: rgb(var(--surface));
+    --fill-input: rgb(var(--surface));
+    --fill-control-hover: rgb(var(--ink-100));
+  }
+
+  [data-theme='dark'] {
+    color-scheme: dark;
+
+    --ink-50: 32 35 42;
+    --ink-100: 40 44 53;
+    --ink-200: 53 58 69;
+    --ink-300: 84 92 107;
+    --ink-400: 133 142 158;
+    --ink-500: 160 169 184;
+    --ink-600: 188 196 208;
+    --ink-700: 211 217 226;
+    --ink-800: 230 234 240;
+    --ink-900: 245 247 250;
+    --ink-950: 252 253 255;
+
+    /* The tint steps have to darken in dark mode or a "subtle" background
+       becomes the brightest thing on the screen. */
+    --brand-50: 47 26 10;
+    --brand-100: 66 35 12;
+    --brand-200: 96 50 16;
+
+    --page: 13 15 18;
+    --surface: 23 26 31;
+    --raised: 31 35 42;
+    --sidebar: 17 19 23;
+    --hairline: 45 50 60;
+
+    --views-50: 54 30 10;   --views-400: 251 160 82;   --views-500: 249 146 62;   --views-600: 252 184 130;
+    --reachc-50: 26 34 42;  --reachc-400: 158 184 204;  --reachc-500: 158 184 204; --reachc-600: 192 210 224;
+    --engage-50: 20 36 30;  --engage-400: 134 190 164;  --engage-500: 134 190 164; --engage-600: 172 214 194;
+    --profile-50: 34 30 44; --profile-400: 182 166 204; --profile-500: 182 166 204; --profile-600: 208 198 224;
+    --follow-50: 46 36 18;  --follow-400: 222 186 124;  --follow-500: 222 186 124; --follow-600: 236 210 166;
+    --watch-50: 20 36 40;   --watch-400: 142 186 194;   --watch-500: 142 186 194;  --watch-600: 178 210 216;
+
+    --glass-bg: 255 255 255;
+    --glass-op: 0.045;
+    --glass-line: 255 255 255;
+    --glass-line-op: 0.10;
+    --bloom-a: 249 146 62;
+    --bloom-a-op: 0.16;
+    --bloom-b: 120 150 180;
+    --bloom-b-op: 0.10;
+
+    /* Exactly the old glass-op multiples, so dark mode is unchanged. */
+    --fill-inset: rgb(var(--glass-bg) / calc(var(--glass-op) * 0.7));
+    --fill-control: rgb(var(--glass-bg) / calc(var(--glass-op) * 0.8));
+    --fill-input: rgb(var(--glass-bg) / calc(var(--glass-op) * 0.85));
+    --fill-control-hover: rgb(var(--glass-bg) / calc(var(--glass-op) * 1.6));
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-page text-ink-900 antialiased;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    /* Colour changes cross-fade instead of snapping when the theme flips. */
+    transition: background-color 0.35s ease, color 0.35s ease;
+  }
+
+  /*
+   * The ambient wash the translucent cards sit on (dark mode). Without
+   * something behind them, "glass" is just a flat grey — the blooms are what
+   * the blur has to pick up. In light mode both bloom opacities are 0, so this
+   * paints nothing. Fixed and non-interactive so it never scrolls or catches a
+   * click.
+   */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background:
+      radial-gradient(60rem 40rem at 12% -8%, rgb(var(--bloom-a) / var(--bloom-a-op)), transparent 60%),
+      radial-gradient(52rem 36rem at 92% 4%, rgb(var(--bloom-b) / var(--bloom-b-op)), transparent 62%),
+      radial-gradient(46rem 34rem at 74% 92%, rgb(var(--bloom-a) / calc(var(--bloom-a-op) * 0.6)), transparent 64%);
+  }
+
+  /*
+   * Headings are set app-wide from here rather than per-page, so every screen
+   * picks up the scale without thirteen files being edited.
+   *
+   * Weight is what separates a heading from its body copy — 700 and 800 against
+   * the interface's 400/500. That is the social-platform convention, and it is
+   * why a heading can sit close above its paragraph without a size jump.
+   */
+  h1,
+  h2,
+  h3 {
+    @apply font-display text-ink-900;
+  }
+  h1 {
+    @apply text-display font-extrabold;
+  }
+  h2 {
+    @apply text-heading font-bold;
+  }
+  h3 {
+    @apply text-title font-bold;
+  }
+
+  /* Identifiers and env keys — the only place mono still earns its keep. */
+  code,
+  kbd,
+  samp {
+    @apply font-mono text-[0.9em];
+  }
+
+  ::selection {
+    @apply bg-brand-500/30 text-ink-950;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    @apply rounded-full bg-ink-200;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    @apply bg-ink-300;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+}
+
+@layer components {
+  /*
+   * The glass panel. Every surface in the app is one of these, so translucency
+   * is a property of the design system rather than something sprinkled on a
+   * few cards. `backdrop-blur` is what separates it from a flat tint — it
+   * samples the ambient blooms behind it.
+   */
+  .card {
+    @apply rounded-xl2 border shadow-card backdrop-blur-xl;
+    background-color: rgb(var(--glass-bg) / var(--glass-op));
+    border-color: rgb(var(--glass-line) / var(--glass-line-op));
+  }
+  /* A panel nested inside a card needs less of everything or the stack muddies. */
+  .card-inset {
+    @apply rounded-xl border;
+    background-color: var(--fill-inset);
+    border-color: rgb(var(--glass-line) / calc(var(--glass-line-op) * 0.7));
+  }
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2
+           font-display text-body-sm font-semibold transition-all duration-200
+           disabled:pointer-events-none disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply btn bg-brand-500 text-white hover:bg-brand-400 hover:shadow-glow active:bg-brand-600;
+  }
+  .btn-ghost {
+    @apply btn border text-ink-700 backdrop-blur-md hover:text-ink-900;
+    background-color: var(--fill-control);
+    border-color: rgb(var(--glass-line) / var(--glass-line-op));
+  }
+  .btn-ghost:hover {
+    background-color: var(--fill-control-hover);
+    border-color: rgb(var(--glass-line) / calc(var(--glass-line-op) * 1.8));
+  }
+  .btn-danger {
+    @apply btn border border-red-500/30 text-red-500 backdrop-blur-md hover:bg-red-500/10;
+    background-color: var(--fill-control);
+  }
+  .btn-sm {
+    @apply px-2.5 py-1.5 text-xs;
+  }
+  .input {
+    @apply w-full rounded-xl border px-3 py-2 text-sm text-ink-900 backdrop-blur-md
+           placeholder:text-ink-400 focus:border-brand-400 focus:outline-none
+           focus:ring-4 focus:ring-brand-500/15;
+    background-color: var(--fill-input);
+    border-color: rgb(var(--glass-line) / var(--glass-line-op));
+  }
+  /* Native dropdown lists inherit the page, not the glass — without this the
+     option list renders white-on-white in dark mode on Chrome. */
+  select.input option {
+    @apply bg-surface text-ink-900;
+  }
+  .label {
+    @apply mb-1.5 block text-label font-semibold text-ink-600;
+  }
+
+  /* ---------------------------------------------------------- typography
+   * Named by role. A screen should reach for `.t-metric` rather than pick a
+   * size, so retuning the scale retunes the whole app.
+   */
+  .t-display {
+    @apply font-display text-display-lg font-extrabold text-ink-900;
+  }
+  .t-title {
+    @apply font-display text-title font-bold text-ink-900;
+  }
+  /*
+   * The label above a value. Sentence case, not all-caps: a wall of tracked-out
+   * capitals is the single strongest "enterprise dashboard" signal, and no
+   * social app uses them.
+   */
+  .t-eyebrow {
+    @apply text-label font-medium text-ink-500;
+  }
+  .t-body {
+    @apply text-body text-ink-700;
+  }
+  .t-muted {
+    @apply text-body-sm text-ink-500;
+  }
+  .t-caption {
+    @apply text-caption text-ink-400;
+  }
+  /*
+   * Counts. Set in the display face at 800 — the same treatment Instagram gives
+   * a follower count. `nums` still switches on tabular figures, so digits keep
+   * a fixed width and a counting animation cannot jog the layout; that was the
+   * only thing the monospace face was really buying.
+   */
+  .t-metric-lg {
+    @apply font-display text-metric-lg font-extrabold nums;
+  }
+  .t-metric {
+    @apply font-display text-metric font-extrabold nums;
+  }
+  .t-metric-sm {
+    @apply font-display text-metric-sm font-bold nums;
+  }
+  /* Inline counts inside a sentence. */
+  .t-data {
+    @apply font-display font-bold nums;
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-display text-caption font-semibold;
+  }
+  .skeleton {
+    @apply relative overflow-hidden rounded bg-ink-100;
+  }
+  .skeleton::after {
+    @apply absolute inset-0 animate-shimmer bg-gradient-to-r from-transparent via-ink-200/60 to-transparent;
+    content: '';
+  }
+
+  /* A segmented control — the pill row from the reference dashboard. */
+  .segment {
+    @apply inline-flex items-center gap-0.5 rounded-full border p-0.5 backdrop-blur-md;
+    background-color: var(--fill-control);
+    border-color: rgb(var(--glass-line) / var(--glass-line-op));
+  }
+  .segment-item {
+    @apply rounded-full px-3.5 py-1.5 font-display text-caption font-semibold text-ink-500
+           transition-all duration-200 hover:text-ink-800;
+  }
+  .segment-item[aria-pressed='true'] {
+    @apply bg-brand-500 text-white shadow-sm;
+  }
+
+  /* A stat card that reacts to the pointer. The lift is small on purpose:
+     these sit in a grid of seven and a large transform loosens the row. */
+  .metric-card {
+    @apply card relative overflow-hidden p-4 transition-all duration-300
+           hover:-translate-y-0.5 hover:shadow-lift;
+  }
+  .metric-card:hover {
+    border-color: rgb(var(--glass-line) / calc(var(--glass-line-op) * 2));
+  }
+  .metric-card::before {
+    @apply pointer-events-none absolute inset-0 opacity-0 transition-opacity duration-300;
+    content: '';
+    background: radial-gradient(130% 110% at 100% 0%, var(--metric, transparent) 0%, transparent 64%);
+  }
+  .metric-card:hover::before {
+    @apply opacity-100;
+  }
+  /* A one-pixel highlight along the top edge — what makes a translucent panel
+     read as glass rather than as a flat tint. */
+  .metric-card::after {
+    @apply pointer-events-none absolute inset-x-0 top-0 h-px;
+    content: '';
+    background: linear-gradient(
+      90deg,
+      transparent,
+      rgb(var(--glass-line) / calc(var(--glass-line-op) * 2.5)),
+      transparent
+    );
+  }
+  .metric-card > * {
+    @apply relative;
+  }
+}
+
+@layer utilities {
+  /* Fixed-width digits. On Inter this switches on the tabular set; on
+     JetBrains Mono every glyph is already one width, and `zero` turns on the
+     slashed nought so 0 and O stay distinguishable in an ID or a token. */
+  .nums {
+    font-variant-numeric: tabular-nums slashed-zero;
+    font-feature-settings: 'tnum', 'zero';
+  }
+}
+
+/*
+ * Status colours in dark mode.
+ *
+ * Success / warning / error badges across the app use Tailwind's stock
+ * emerald / amber / red scales, which are fixed literals and so do not follow
+ * the theme — a `bg-emerald-100` chip stays mint-on-dark and glares. Remapping
+ * the handful of steps actually in use keeps every existing call site working
+ * while making the chips read as tinted glass on the dark surface.
+ *
+ * Only the steps this app uses are listed. Adding a new one means adding it
+ * here too, or it will look out of place in dark mode.
+ */
+[data-theme='dark'] {
+  .bg-emerald-50 { background-color: rgb(6 78 59 / 0.35); }
+  .bg-emerald-100 { background-color: rgb(6 78 59 / 0.5); }
+  .border-emerald-200 { border-color: rgb(16 185 129 / 0.35); }
+  .text-emerald-600 { color: rgb(52 211 153); }
+  .text-emerald-700 { color: rgb(52 211 153); }
+  .text-emerald-800 { color: rgb(110 231 183); }
+  .text-emerald-900 { color: rgb(167 243 208); }
+
+  .bg-amber-50 { background-color: rgb(120 53 15 / 0.32); }
+  .bg-amber-100 { background-color: rgb(120 53 15 / 0.5); }
+  .border-amber-200 { border-color: rgb(245 158 11 / 0.35); }
+  .border-amber-300 { border-color: rgb(245 158 11 / 0.45); }
+  .text-amber-600 { color: rgb(251 191 36); }
+  .text-amber-700 { color: rgb(251 191 36); }
+  .text-amber-800 { color: rgb(252 211 77); }
+  .text-amber-900 { color: rgb(253 230 138); }
+
+  .bg-red-50 { background-color: rgb(127 29 29 / 0.32); }
+  .bg-red-100 { background-color: rgb(127 29 29 / 0.5); }
+  .border-red-200 { border-color: rgb(239 68 68 / 0.35); }
+  .border-red-300 { border-color: rgb(239 68 68 / 0.45); }
+  .text-red-600 { color: rgb(248 113 113); }
+  .text-red-700 { color: rgb(248 113 113); }
+  .text-red-800 { color: rgb(252 165 165); }
+  .text-red-900 { color: rgb(254 202 202); }
+
+  .bg-violet-100 { background-color: rgb(76 29 149 / 0.5); }
+  .text-violet-800 { color: rgb(196 181 253); }
+
+  /* Platform and category badges (see lib/format.ts). */
+  .bg-fuchsia-50 { background-color: rgb(112 26 117 / 0.35); }
+  .border-fuchsia-200 { border-color: rgb(217 70 239 / 0.35); }
+  .text-fuchsia-700 { color: rgb(240 171 252); }
+
+  .bg-blue-50 { background-color: rgb(30 58 138 / 0.4); }
+  .border-blue-200 { border-color: rgb(59 130 246 / 0.35); }
+  .text-blue-700 { color: rgb(147 197 253); }
+
+  .bg-teal-100 { background-color: rgb(19 78 74 / 0.55); }
+  .text-teal-800 { color: rgb(94 234 212); }
+
+  .bg-sky-100 { background-color: rgb(12 74 110 / 0.55); }
+  .text-sky-800 { color: rgb(125 211 252); }
+
+  /* brand-100/800 are the scheduled + in-progress chips. The tint step is
+     already dark-aware via tokens; the text step needs lifting to read on it. */
+  .text-brand-800 { color: rgb(253 186 116); }
+  /* Info notices (InlineNotice tone="info") set their text in brand-900. */
+  .text-brand-900 { color: rgb(254 215 170); }
+}
+
+/* Everything above animates for effect, not information — so anyone who has
+   asked their system to reduce motion gets the same screen, held still. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
