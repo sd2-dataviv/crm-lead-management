@@ -225,7 +225,7 @@ def test_erasure_deletes_records_why_and_blocks_re_adding(client, make, db, clea
 
     # Not back through intake (any identifier), by hand, or by import.
     out = client.post(INTAKE, json={"items": [item(email="", handle="", phone="098480 12345")]}).json()
-    assert out == {"created": 0, "merged": 0, "already_imported": 0, "below_threshold": 0, "suppressed": 1}
+    assert out == {"created": 0, "merged": 0, "already_imported": 0, "below_threshold": 0, "suppressed": 1, "auto_assigned": 0}
     res = client.post("/api/v1/leads", json={"name": "Asha again", "email": "asha@example.com"})
     assert res.status_code == 422 and "erased" in res.json()["detail"]
     csv = b"name,email\nAsha V,ASHA@example.com\nNew Person,new@example.com\n"

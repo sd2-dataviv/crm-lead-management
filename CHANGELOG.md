@@ -2,6 +2,38 @@
 
 ## 2.0.0 — unreleased (WorkflowHub release)
 
+### Phase 4: tasks, assignment, bulk actions and reports
+
+**Tasks**
+- Each lead has a **task list**: title, due date, who it is for; tick off, reopen, reschedule, hand over, remove.
+  It replaces the single next action. The lead's next action is now its earliest open task, so follow-up
+  counts, filters and sorting work as before.
+- A **Tasks** page across leads: overdue, today, next 7 days, no date, done lately. Admins can see anyone's.
+- Reassigning a lead hands its open tasks to the new owner. Migration `0005` turns existing next actions into
+  tasks.
+
+**Automatic assignment**
+- Admins choose who takes new leads and switch it on. Unassigned leads from intake or CSV go to whoever has
+  the fewest open leads. **Distribute now** hands out the backlog.
+
+**Bulk actions** (admins)
+- Select leads on the Leads page, or all matching the filters. Assign (to a person, nobody, or automatically),
+  move to a stage with one reason, add a task, or delete. All or nothing; each lead's timeline records it; one
+  audit event per batch.
+
+**Reports**
+- A new **Reports** page with:
+  - trends per week or month;
+  - won value and win rate;
+  - performance by source and platform;
+  - time in stage, and leads stuck longer than usual;
+  - a forecast weighted by each stage's win chance;
+  - per-person figures, including speed to first contact.
+- A user sees their own leads.
+
+**API:** `/leads/{id}/tasks`, `/tasks`, `/leads/ids`, `/leads/bulk`, `/assignment`, `/assignment/distribute`,
+`/reports`. Intake and CSV import results report `auto_assigned`.
+
 ### Phase 3: AI assistant
 
 Runs on a self-hosted model (`gpt-oss:20b` on Ollama, on the local network). No paid APIs, and nothing leaves

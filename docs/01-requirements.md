@@ -67,11 +67,11 @@ Also absent from v1, found in the post-release review:
 |---|---|
 | Records | Separate contacts, companies and deals (company is a text field and value sits on the lead); products, quotes, invoices. |
 | Customisation | Custom fields, tags, saved views; more than one pipeline; editable stages (the six are fixed). |
-| Follow-up | A task list per lead (only one next action + due date); assignment rules such as round-robin; owner is free text, not a user. |
-| Bulk work | Bulk assign, bulk stage change, bulk delete; merging two existing leads by hand (merging happens only at intake). |
+| Follow-up | A task list per lead (only one next action + due date); assignment rules such as round-robin; owner is free text, not a user. *(All done in v2: owner in phase 1; tasks and least-loaded assignment in phase 4.)* |
+| Bulk work | Bulk assign, bulk stage change, bulk delete; merging two existing leads by hand (merging happens only at intake). *(Done in v2: merging in phase 3; bulk actions in phase 4.)* |
 | Channels | Gmail/Outlook sync, telephony, WhatsApp; a hosted web form (callers must build their own and post to intake). |
 | Integrations | Outbound webhooks on change; Zapier/Make connectors; file attachments. |
-| Reporting | Trends over time, source ROI, time-in-stage, forecasting — only the current-state dashboard exists. |
+| Reporting | Trends over time, source ROI, time-in-stage, forecasting — only the current-state dashboard exists. *(Done in phase 4, except ROI: no spend is recorded, so sources show return, not ROI.)* |
 | Reach | Mobile app, languages other than English, more than one currency per deployment; creating or switching organisations from the UI. |
 | Privacy (DPDP Act 2023, GDPR) | Consent records, per-person data export, erasure with an audit record, retention rules. |
 
@@ -181,3 +181,23 @@ customer without a person.
 | Outage | The queue pauses (30 s, doubling to 5 min). A person's request fails after 2 tries with a message; background scoring waits up to a day. `/health/ready` reports the AI server as "degraded", never "down". |
 | Records | Every job keeps the model, prompt version, input hash, tokens and time. An identical call reuses the earlier answer. Finished jobs are deleted after 180 days. Jobs about a lead are deleted with it, including on erasure, and are part of **Personal data**. |
 | Evaluation | `python -m app.cli ai-eval`: 20 fixed cases across all five tasks, including prompt injection. All 20 pass on `gpt-oss:20b` with prompt versions score-v2, summary-v2, draft-v2, ask-v2 and themes-v1. |
+
+## v2 phase 4 — working the pipeline
+
+| ID | Requirement | Status |
+|---|---|---|
+| WP-1 | **Tasks per lead**: any number, each with a title, an optional due date and a person; tick off, reopen, reschedule, hand over, remove. A **Tasks** page lists open tasks across leads (overdue, today, next 7 days, no date, done lately). | **Done** |
+| WP-2 | **Automatic assignment**: unassigned new leads go to the person in a chosen pool with the fewest open leads. Admins can distribute the open unassigned backlog at any time. | **Done** |
+| WP-3 | **Bulk actions** on a selection of leads (or all matching the filters): assign (to a person, nobody, or automatically), move to a stage (one reason for all), add a task, delete. | **Done** |
+| WP-4 | **Reports**: trends over time, performance by source and platform, time in stage with leads stuck longer than usual, a forecast weighted by each stage's win chance, and per-person figures. | **Done** |
+
+**Phase 4 decisions (agreed 2026-12-04)**
+
+| Topic | Decision |
+|---|---|
+| Tasks vs next action | **Tasks replace the single next action.** A lead's next action and due date are its earliest open task, so the dashboard's follow-up counts, the due filters and sorting keep working. Existing next actions became tasks for the lead's owner. Sending `next_action` the old way (agents, imports) edits that first task. |
+| Who gets a task | Someone who can see the lead. A user gives tasks to themselves or the lead's owner; an admin to anyone who can see the lead, or to nobody yet. When a lead changes hands, its open tasks go with it. |
+| Assignment rule | **Least-loaded**: the fewest open (new, qualified, contacted) leads; ties go to whoever has waited longest for one. Off until an admin switches it on and picks the pool. Applies to intake and CSV rows without an owner; leads added by hand are not reassigned. |
+| Bulk actions | **Admins only**, up to 1,000 leads at a time, all or nothing. Each lead's timeline records the change and who made it; the batch is one audit event. Deleting needs the count typed to confirm. |
+| Reports | Admins see the organisation; a user sees the leads they can see. Win chances and "usual" stage times use the whole organisation's history (they are rates, not records), and say when there are too few examples (under 5). Win rate = converted ÷ (converted + lost). No marketing spend is recorded, so sources show return, not ROI. |
+

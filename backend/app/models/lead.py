@@ -73,6 +73,9 @@ class Lead(Base, IdMixin, TimestampMixin):
         nullable=True, index=True,
     )
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    #: The earliest open task (see LeadTask), kept here by services.tasks.sync()
+    #: so the list, its follow-up filters, sorting and the dashboard stay simple
+    #: queries. Never set directly: change the tasks.
     next_action: Mapped[str] = mapped_column(String(300), default="", nullable=False)
     next_action_due: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
     last_contacted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
@@ -96,6 +99,11 @@ class Lead(Base, IdMixin, TimestampMixin):
         back_populates="lead",
         cascade="all, delete-orphan",
         order_by="LeadActivity.occurred_at.desc(), LeadActivity.id.desc()",
+    )
+    tasks: Mapped[list[LeadTask]] = relationship(
+        back_populates="lead",
+        cascade="all, delete-orphan",
+        order_by="LeadTask.id",
     )
 
 
@@ -125,3 +133,42 @@ class LeadActivity(Base, IdMixin):
     )
 
     lead: Mapped[Lead] = relationship(back_populates="activities")
+
+
+class LeadTask(Base, IdMixin, TimestampMixin):
+    """One thing to do for a lead: "Send the brochure", due Friday, for Riya.
+
+    A lead has any number. The earliest open one is mirrored on the lead as
+    `next_action` / `next_action_due`, which drives the follow-up counts.
+    """
+
+    __tablename__ = "lead_tasks"
+
+    organization_id: Mapped[int] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    lead_id: Mapped[int] = mapped_column(
+        ForeignKey("leads.id", ondelete="CASCADE", name="fk_lead_tasks_lead_id_leads"),
+        nullable=False, index=True,
+    )
+    title: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    due: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    #: Who should do it; must be able to see the lead. NULL: nobody yet.
+    assignee_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_lead_tasks_assignee_id_users"),
+        nullable=True, index=True,
+    )
+    done_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    done_by_label: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    created_by_label: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+
+    assignee: Mapped[User | None] = relationship(foreign_keys=[assignee_id], lazy="selectin")
+    lead: Mapped[Lead] = relationship(back_populates="tasks")
+
+    @property
+    def assignee_name(self) -> str:
+        return self.assignee.label if self.assignee else ""
+
+    @property
+    def is_open(self) -> bool:
+        return self.done_at is None

@@ -145,6 +145,11 @@ def export(lead: Lead, db: Session | None = None) -> dict:
             for a in sorted(lead.activities, key=lambda a: (a.occurred_at, a.id))
         ],
         "ai_analysis": lead.ai_analysis or {},
+        "tasks": [
+            {"title": t.title, "due": _plain(t.due), "for": t.assignee_name or None,
+             "done_at": _plain(t.done_at), "added_by": t.created_by_label, "added_at": _plain(t.created_at)}
+            for t in lead.tasks
+        ],
     }
 
 

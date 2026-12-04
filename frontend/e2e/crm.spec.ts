@@ -200,3 +200,71 @@ test('a user sees no AI admin page; an admin does', async ({ page }) => {
   await expect(page.getByText(/Server reachable/)).toBeVisible()
   await expect(page.getByRole('heading', { name: 'Recent jobs' })).toBeVisible()
 })
+
+/* ------------------------------------------- tasks, bulk actions, reports */
+test('a task added on a lead shows on the Tasks page and can be ticked off', async ({ page, request }) => {
+  const lead = await createLead(request, USER, { name: `Tasked ${unique()}` })
+  await actAs(page, USER)
+  await page.goto(`/leads?lead=${lead.id}`)
+  const dialog = page.getByRole('dialog', { name: lead.name })
+  const tasks = dialog.getByTestId('lead-tasks')
+  await tasks.getByRole('button', { name: 'Add task' }).click()
+  await tasks.getByLabel('Task', { exact: true }).fill('Send the brochure')
+  await tasks.getByLabel('Due date').fill(new Date().toISOString().slice(0, 10))
+  await tasks.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(tasks.getByText('Send the brochure')).toBeVisible()
+  await expect(tasks.getByText('Due today')).toBeVisible()
+  await expect(dialog.getByText(/^Task added: Send the brochure/)).toBeVisible()
+  await dialog.getByRole('button', { name: 'Close' }).click()
+
+  await page.goto('/tasks?view=today')
+  const row = page.getByTestId('task-list').locator('li', { hasText: lead.name })
+  await expect(row).toContainText('Send the brochure')
+  await row.getByRole('button', { name: 'Mark "Send the brochure" done' }).click()
+  await expect(page.getByTestId('task-list').locator('li', { hasText: lead.name })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Done lately' }).click()
+  await expect(page.getByTestId('task-list')).toContainText('Send the brochure')
+})
+
+test('an admin assigns and closes several leads at once', async ({ page, request }) => {
+  const tag = unique()
+  await request.get('http://127.0.0.1:8199/api/auth/me', { headers: { 'X-Dev-User': USER } })
+  for (const n of [1, 2, 3]) await createLead(request, ADMIN, { name: `Bulk ${n} ${tag}`, company: `Co ${tag}` })
+  await actAs(page, ADMIN)
+  await page.goto(`/leads?q=${tag}`)
+  await expect(page.getByText(`Bulk 3 ${tag}`)).toBeVisible()
+  await page.getByLabel('Select every lead on this page').check()
+  const bar = page.getByTestId('bulk-bar')
+  await expect(bar).toContainText('3 leads selected')
+
+  await bar.getByRole('button', { name: 'Assign' }).click()
+  await bar.getByLabel('Assign to').selectOption({ label: 'Rep' })
+  await bar.getByRole('button', { name: 'Apply to 3 leads' }).click()
+  await expect(page.getByText('Assigned 3 leads.')).toBeVisible()
+  await expect(page.locator('tbody tr', { hasText: tag }).filter({ hasText: 'Rep' })).toHaveCount(3)
+
+  await page.getByLabel('Select every lead on this page').check()
+  await bar.getByRole('button', { name: 'Move to stage' }).click()
+  await bar.getByLabel('Move to').selectOption('lost')
+  await bar.getByLabel(/Reason/).fill('Season ended')
+  await bar.getByRole('button', { name: 'Apply to 3 leads' }).click()
+  await expect(page.getByText('Moved 3 leads to Lost.')).toBeVisible()
+  await expect(page.locator('tbody tr', { hasText: tag }).filter({ hasText: 'Lost' })).toHaveCount(3)
+})
+
+test('reports show trends, sources, time in stage, forecast and people', async ({ page }) => {
+  await actAs(page, ADMIN)
+  await page.goto('/reports')
+  for (const heading of ['Leads per week', 'Won value per week', 'Sources', 'Platforms', 'Time in stage', 'Forecast', 'People']) {
+    await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible()
+  }
+  await expect(page.getByRole('img', { name: /Leads per week/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Table' }).click()
+  await expect(page.getByRole('columnheader', { name: 'Week of' })).toBeVisible()
+  await page.getByRole('button', { name: '12 months' }).click()
+  await expect(page.getByRole('heading', { name: 'Leads per month' })).toBeVisible()
+  // A user's report is about them.
+  await actAs(page, USER)
+  await page.goto('/reports')
+  await expect(page.getByRole('heading', { name: 'You', exact: true })).toBeVisible()
+})

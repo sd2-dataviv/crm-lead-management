@@ -23,7 +23,8 @@ def leads(client):
 # ------------------------------------------------------------------- intake
 def test_intake_creates_a_new_lead_with_the_evidence(client):
     res = client.post(INTAKE, json={"items": [item(analysis={"intent": "Course pricing"})]})
-    assert res.json() == {"created": 1, "merged": 0, "already_imported": 0, "below_threshold": 0, "suppressed": 0}
+    assert res.json() == {"created": 1, "merged": 0, "already_imported": 0, "below_threshold": 0, "suppressed": 0,
+                          "auto_assigned": 0}
 
     (lead,) = leads(client)
     assert lead["status"] == "new" and lead["source"] == "message"

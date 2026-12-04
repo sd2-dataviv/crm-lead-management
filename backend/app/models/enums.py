@@ -59,6 +59,8 @@ class ActivityKind(StrEnum):
     STATUS = "status"
     UPDATED = "updated"
     MERGED = "merged"
+    #: A task added, done, reopened, rescheduled or removed.
+    TASK = "task"
     #: The AI assistant's work (a score). Never triggers more AI work.
     AI = "ai"
 

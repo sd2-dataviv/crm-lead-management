@@ -15,7 +15,7 @@ from app.core.logging_setup import recent_errors
 from app.db.session import get_db
 from app.models.ops import AuditEvent, IntakeKey
 from app.models.org import Organization, User
-from app.services import audit, backups, health, intake_keys, leads_service, privacy
+from app.services import assignment, audit, backups, health, intake_keys, leads_service, privacy
 
 router = APIRouter(tags=["admin"])
 
@@ -85,6 +85,95 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db), admi
                      summary="Changed " + ", ".join(k.replace("_", " ") for k in changes), detail=changes)
     db.commit()
     return _settings(db, org)
+
+
+# ---------------------------------------------------------------- assignment
+class PoolPerson(BaseModel):
+    id: int
+    name: str
+    email: str | None
+    is_active: bool
+    in_pool: bool
+    open_leads: int
+    last_assigned_at: datetime | None
+
+
+class AssignmentOut(BaseModel):
+    auto_assign: bool
+    people: list[PoolPerson]
+    #: Open leads nobody owns: what "Distribute now" would hand out.
+    unassigned_open: int
+
+
+class AssignmentUpdate(BaseModel):
+    auto_assign: bool | None = None
+    #: The complete pool: everyone listed takes new leads, everyone else stops.
+    pool: list[int] | None = Field(None, max_length=500)
+
+
+def _assignment(db: Session, org: Organization) -> AssignmentOut:
+    loads = assignment.open_loads(db, org.id)
+    people = (db.query(User).filter(User.organization_id == org.id)
+              .order_by(User.is_active.desc(), User.full_name, User.id).all())
+    return AssignmentOut(
+        auto_assign=org.auto_assign,
+        people=[PoolPerson(id=u.id, name=u.label, email=u.email, is_active=u.is_active, in_pool=u.takes_new_leads,
+                           open_leads=loads.get(u.id, 0), last_assigned_at=u.last_assigned_at) for u in people],
+        unassigned_open=assignment.backlog_count(db, org.id),
+    )
+
+
+@router.get("/assignment", response_model=AssignmentOut)
+def get_assignment(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    return _assignment(db, db.get(Organization, admin.organization_id))
+
+
+@router.patch("/assignment", response_model=AssignmentOut)
+def update_assignment(payload: AssignmentUpdate, db: Session = Depends(get_db),
+                      admin: User = Depends(require_admin)):
+    """Switch automatic assignment on or off, and choose who takes new leads."""
+    org = db.get(Organization, admin.organization_id)
+    changes: dict = {}
+    if payload.pool is not None:
+        wanted = set(payload.pool)
+        people = db.query(User).filter(User.organization_id == org.id).all()
+        unknown = wanted - {u.id for u in people if u.is_active}
+        if unknown:
+            raise HTTPException(status_code=400, detail="pool: only active people can take new leads.")
+        added = [u.id for u in people if u.id in wanted and not u.takes_new_leads]
+        removed = [u.id for u in people if u.id not in wanted and u.takes_new_leads]
+        for u in people:
+            u.takes_new_leads = u.id in wanted
+        if added or removed:
+            changes["pool"] = {"added": added, "removed": removed}
+    db.flush()  # the session does not autoflush: the check below must see the new pool
+    if payload.auto_assign is not None and payload.auto_assign != org.auto_assign:
+        if payload.auto_assign and not db.query(User).filter(
+                User.organization_id == org.id, User.is_active.is_(True), User.takes_new_leads.is_(True)).count():
+            db.rollback()
+            raise HTTPException(status_code=400, detail="Choose at least one person to take new leads first.")
+        changes["auto_assign"] = {"from": org.auto_assign, "to": payload.auto_assign}
+        org.auto_assign = payload.auto_assign
+    if changes:
+        audit.record(db, org.id, "settings.assignment", actor=admin, target_type="settings",
+                     summary="Changed automatic assignment", detail=changes, commit=False)
+    db.commit()
+    return _assignment(db, org)
+
+
+@router.post("/assignment/distribute")
+def distribute(db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    """Hand out every open unassigned lead to the pool, least-loaded first."""
+    org_id = admin.organization_id
+    if not assignment.pool(db, org_id):
+        raise HTTPException(status_code=400, detail="Choose at least one person to take new leads first.")
+    result = assignment.assign(db, org_id, assignment.backlog(db, org_id),
+                               actor_label=f"{admin.label} (automatic)")
+    audit.record(db, org_id, "lead.distribute", actor=admin, target_type="lead",
+                 summary=f"Distributed {result['assigned']} unassigned lead(s)",
+                 detail={"assigned": result["assigned"], "people": len(result["by_person"])}, commit=False)
+    db.commit()
+    return result
 
 
 # --------------------------------------------------------------- intake keys

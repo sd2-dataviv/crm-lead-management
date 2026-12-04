@@ -7,7 +7,7 @@ cd backend
 .venv/Scripts/python -m pytest -q      # Windows; .venv/bin/python on macOS/Linux
 ```
 
-134 tests, about eight seconds. They pass on both SQLite and PostgreSQL 16. For Postgres, set
+147 tests, about nine seconds. They pass on both SQLite and PostgreSQL 16. For Postgres, set
 `TEST_DATABASE_URL` to a throwaway database such as `crm_test`.
 
 - The suite builds its database **through the real Alembic migrations**, not `create_all`.
@@ -43,7 +43,7 @@ cd backend
 | Observability (phase 2) | request id generated, echoed when valid, replaced when not; an unhandled error answers 500 with a reference, hides the message, and appears on the System page; readiness checks; key=value and JSON log formats | roadmap |
 | Backups (phase 2) | listing, download, path traversal refused (`../`, status files, absolute paths), backup and restore requests written, restore needs `RESTORE`, uploads must be pg_dump archives and get safe names, "unavailable" outside Docker, a finished restore audited once | roadmap |
 | Dev mode (phase 2) | `X-Dev-User` acts as another person with the role from `CRM_ADMIN_EMAILS`; ignored in platform mode | WH-10 |
-| Upgrade (v2) | migrations `0002` and `0003` on a v1 database: owner text becomes a user where one matches and a note where none does; roles are mapped; **timeline rows survive SQLite's table rebuilds**; consent starts `unknown`; downgrade restores v1 | WH-3 |
+| Upgrade (v2) | migrations `0002` to `0005` on a v1 database: next actions become tasks for the owner (`0005`); owner text becomes a user where one matches and a note where none does; roles are mapped; **timeline rows survive SQLite's table rebuilds**; consent starts `unknown`; downgrade restores v1 | WH-3 |
 | AI scoring (phase 3) | new leads, intake, CSV import and new activity queue a score; the AI's own timeline entries do not; a person's score stands until they ask for a re-score; a score typed in at creation is the person's; scoring never sees the stage or stage changes; an injection attempt is flagged on the lead; out-of-range answers are rejected and retried once; identical input reuses the earlier answer | AI-1, AI-11 |
 | AI guardrails (phase 3) | prompts carry no email, phone or handle (also scrubbed from notes) and frame lead text as data; dates and amounts survive scrubbing; users cannot use AI on leads they cannot see; per-person rate limit; erasure deletes the AI's work, and a data download includes it | AI-11, privacy |
 | Summary and drafts (phase 3) | summary marked stale after new activity; names filled in after the model, never sent to it; "Mark as sent" logs the email or message; no drafts, and no sending, once consent is withdrawn; WhatsApp drafts have no subject; unknown languages refused | AI-3, AI-4 |
@@ -51,6 +51,10 @@ cd backend
 | Queue (phase 3) | switched off → no jobs and a clear refusal; auto-scoring off alone; daily limit stops background work quietly and refuses requests; an unreachable server pauses the queue without using up background jobs; a person's request fails with a message after two tries; background jobs give up after a day; a job left running by a crash is requeued; a job whose lead is gone is skipped; settings audited; backlog scores only unscored leads; readiness reports the AI server | AI-11 |
 | Duplicates (phase 3) | phone, email (dots, `+tags`), handle across platforms, reordered names and initials; near names alone ("Sneha" / "Neha") are not duplicates; admin merge fills gaps, moves the timeline and keeps the stricter consent | AI-7 |
 | Calibration and themes (phase 3) | the score at the moment of decision is used, not today's; AUC counts ties as half; theme counts come from the numbered items, not the model's prose; too few reasons → no themes | AI-2, AI-9 |
+| Tasks (phase 4) | the earliest open task is the lead's next action (undated last; done, removed, rescheduled and reopened tasks move it); a next action sent the old way (create, PATCH, CSV) becomes or edits a task, and clearing both removes it; who may be given a task (users: themselves or the owner; admins: anyone who can see the lead; nobody can't see it); reassigning a lead hands over its open tasks; the Tasks page (counts, due windows, everyone's for admins, closed leads dropped, done list); merging moves tasks; the due filter and dashboard counts follow tasks | WP-1 |
+| Assignment (phase 4) | intake leads go to the least-loaded person, ties to whoever waited longest; off → unassigned again; can't switch on with an empty pool; distributing the backlog leaves closed leads alone; settings and distribution audited; users refused | WP-2 |
+| Bulk (phase 4) | users refused; assign, re-assign (unchanged counted), stage change needing a reason with nothing moved without one, unknown ids counted, task to each owner, delete needing `confirm`; automatic assignment of a selection and the empty-pool refusal; a bad owner refused before anything changes; "select all" ids honour the filters; every action audited | WP-3 |
+| Reports (phase 4) | trend totals (new, passed review, converted, lost, won value); source rates, won value and days to convert; per-person rows; a user's report limited to their leads and their row; time in stage from backdated history (median, usual, stuck leads); forecast win chance and weighted value; "too little history" says so | WP-4 |
 | Delete | lead and timeline removed; 404s for missing ids on every route | FR-14 |
 
 ## Build checks (frontend)
@@ -68,7 +72,7 @@ npx playwright install chromium     # once; or PW_CHANNEL=msedge to use an insta
 npm run e2e
 ```
 
-Ten journeys, about 30 seconds, against an API started by the test runner (dev mode, a fresh SQLite file)
+Thirteen journeys, about 35 seconds, against an API started by the test runner (dev mode, a fresh SQLite file)
 and a Vite server:
 
 1. An admin adds a lead, qualifies it, logs a call, marks it contacted, then lost with a reason.
@@ -83,6 +87,11 @@ and a Vite server:
    sent, which logs it on the timeline.
 9. A question typed in plain English becomes list filters, shown as chips that can be cleared.
 10. A user has no AI admin page; an admin does.
+11. A user adds a task in a lead's window; it shows on the Tasks page under Today, is ticked off, and appears
+    under "Done lately".
+12. An admin selects three leads, assigns them all to a user, then marks them all lost with one reason.
+13. The Reports page shows every section, its table view and the monthly grouping; a user sees "You" instead
+    of "People".
 
 The browser tests use `LLM_BASE_URL=fake://`, which gives fixed answers without a model server.
 
@@ -214,6 +223,25 @@ Found and fixed during this pass:
 - **A draft could quote internal notes, the stage or the deal value.** Drafts no longer see the stage or value,
   and are told not to quote notes.
 
+### v2 phase 4 (tasks, assignment, bulk actions, reports), 2026-12-04
+
+- **On the Docker stack.** Migration `0005` ran on the live Postgres data and turned 59 existing next actions
+  into tasks. The dummy-data script then passed all its checks: it still sets follow-ups the old way, which now
+  goes through tasks.
+- **Postgres:** the backend suite (147 tests) also passes against Postgres 16.
+- **Screens** (headless Edge, light and dark): the lead window's task list; the Tasks page (everyone's view);
+  the bulk bar with a stage change; Settings → Automatic assignment; the Reports page with the chart tooltip.
+
+Found and fixed during this pass:
+
+- **The chart legend had no colours.** It sat outside the element that defines the chart colours.
+- **The last two dates on a chart's axis overlapped.** Labels are now spaced so the last one never crowds the
+  one before.
+- **Enabling assignment together with choosing the pool was refused.** The session does not flush on its own,
+  so the check could not see the new pool.
+- **Ties in automatic assignment depended on the clock.** Two people could be given leads within the same
+  clock tick on Windows. Within a batch, ties now go by turn.
+
 ## Not covered
 
 - No load test. The list is paged and indexed, but has not been measured at scale.
@@ -232,3 +260,6 @@ Found and fixed during this pass:
 - **Themes include one-off items.** Every lost or won reason is counted, even ones that occur only once.
 - **Model quality beyond the 20 evaluation cases** has not been measured. Calibration on real outcomes is the
   check that matters, once there are enough decisions (10 each way).
+- **Reports at scale.** They read every lead and stage change of the organisation into memory: fine for tens of
+  thousands of leads, not measured beyond the dummy data.
+- **Assignment rules beyond least-loaded** (by source, platform or language, or by working hours) are not built.

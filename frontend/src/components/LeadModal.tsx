@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowRightLeft, BadgeCheck, Ban, CalendarClock, Eraser, FileDown, Mail, MessageCircle, MessageSquare, Pencil, Phone,
+  ArrowRightLeft, BadgeCheck, Ban, CalendarClock, Eraser, FileDown, ListTodo, Mail, MessageCircle, MessageSquare, Pencil, Phone,
   Plus, RotateCcw, Sparkles, StickyNote, Trash2, Users, XCircle,
 } from 'lucide-react'
 import { api, type Activity, type Consent, type LeadDetail, type LeadStatus } from '../lib/api'
@@ -13,10 +13,11 @@ import {
   Spinner, StatusChip, useToast,
 } from './ui'
 import AiPanel from './AiPanel'
+import TaskList from './TaskList'
 
 const ACTIVITY_ICON: Record<string, any> = {
   note: StickyNote, call: Phone, email: Mail, meeting: Users, message: MessageCircle,
-  created: Plus, status: ArrowRightLeft, updated: Pencil, merged: MessageSquare, ai: Sparkles,
+  created: Plus, status: ArrowRightLeft, updated: Pencil, merged: MessageSquare, ai: Sparkles, task: ListTodo,
 }
 const LOG_KINDS = [
   { key: 'note', label: 'Note' }, { key: 'call', label: 'Call' },
@@ -32,13 +33,13 @@ const NEXT: Partial<Record<LeadStatus, { to: LeadStatus; label: string }>> = {
 
 type Fields = {
   name: string; email: string; phone: string; company: string; location: string; owner_id: string
-  next_action: string; next_action_due: string; value_estimate: string; score: string; notes: string
+  value_estimate: string; score: string; notes: string
   consent: Consent; consent_note: string
 }
 
 const toFields = (l: LeadDetail): Fields => ({
   name: l.name, email: l.email, phone: l.phone, company: l.company, location: l.location,
-  owner_id: l.owner_id?.toString() ?? '', next_action: l.next_action, next_action_due: l.next_action_due ?? '',
+  owner_id: l.owner_id?.toString() ?? '',
   value_estimate: l.value_estimate?.toString() ?? '', score: String(Math.round(l.score)), notes: l.notes,
   consent: l.consent, consent_note: l.consent_note,
 })
@@ -116,7 +117,6 @@ export default function LeadModal({
       ...rest,
       // Only an admin assigns; a user's form never sends an owner.
       ...(isAdmin ? { owner_id: owner_id ? Number(owner_id) : null } : {}),
-      next_action_due: fields.next_action_due || null,
       value_estimate: fields.value_estimate === '' ? null : Number(fields.value_estimate),
       // Only when changed: a score a person sets stops the AI re-scoring on its own.
       score: Number.isFinite(score) && lead && fields.score !== toFields(lead).score ? score : undefined,
@@ -268,6 +268,8 @@ export default function LeadModal({
               )}
             </div>
 
+            <TaskList lead={lead} closed={isClosed} onChanged={(updated) => { setData(updated); onChanged() }} />
+
             {lead.message && (
               <div>
                 <p className="label">What they said</p>
@@ -320,8 +322,6 @@ export default function LeadModal({
                   </p>
                 </div>
               )}
-              <Field id="l_next" label="Next action" placeholder="Send the brochure" value={fields.next_action} onChange={set('next_action')} />
-              <Field id="l_due" label="Due" type="date" value={fields.next_action_due} onChange={set('next_action_due')} />
               <Field id="l_value" label={`Estimated value (${CURRENCY})`} type="number" min={0} value={fields.value_estimate} onChange={set('value_estimate')} />
               <Field id="l_score" label="Intent score (0–100)" type="number" min={0} max={100} value={fields.score} onChange={set('score')} />
             </div>

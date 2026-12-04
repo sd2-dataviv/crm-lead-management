@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Check, Copy, KeyRound, Plus, RefreshCw, ShieldOff, ShieldCheck, Trash2 } from 'lucide-react'
-import { api, type IntakeKey, type IntakeKeyCreated, type Settings as SettingsData } from '../lib/api'
+import { Check, Copy, KeyRound, Plus, RefreshCw, Shuffle, ShieldOff, ShieldCheck, Trash2 } from 'lucide-react'
+import { api, type Assignment, type BulkResult, type IntakeKey, type IntakeKeyCreated, type Settings as SettingsData } from '../lib/api'
 import { useApi } from '../lib/useApi'
 import { dateTime, relativeTime } from '../lib/format'
 import { ErrorState, InlineNotice, LoadingBlock, Modal, PageHeader, Spinner, useToast } from '../components/ui'
@@ -22,6 +22,7 @@ export default function Settings() {
       {data && (
         <>
           <General settings={data} onSaved={setData} />
+          <AssignmentSettings />
           <IntakeKeys legacy={data.legacy_intake_token_set} perMinute={data.intake_rate_per_minute} />
           <BlockList count={data.blocked_identifiers} onChanged={refetch} />
           <section className="card p-5">
@@ -320,6 +321,96 @@ function BlockList({ count, onChanged }: { count: number; onChanged: () => void 
           {busy === 'lift' ? <Spinner className="h-3 w-3" /> : null} Lift block
         </button>
         {result && <span className="text-sm text-ink-700" role="status">{result}</span>}
+      </div>
+    </section>
+  )
+}
+
+/* ------------------------------------------------------------ assignment */
+function AssignmentSettings() {
+  const { data, error, refetch, setData } = useApi<Assignment>('/assignment')
+  const toast = useToast()
+  const [busy, setBusy] = useState<string | null>(null)
+
+  async function save(body: Record<string, unknown>, done: string) {
+    setBusy(Object.keys(body)[0])
+    try {
+      setData(await api.patch<Assignment>('/assignment', body))
+      toast.push('success', done)
+    } catch (e) {
+      toast.push('error', (e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+  async function distribute() {
+    setBusy('distribute')
+    try {
+      const r = await api.post<BulkResult & { assigned: number }>('/assignment/distribute')
+      toast.push('success', `Assigned ${r.assigned} lead${r.assigned === 1 ? '' : 's'}: `
+        + (Object.entries(r.by_person ?? {}).map(([p, n]) => `${p} ${n}`).join(', ') || 'none'))
+      refetch()
+    } catch (e) {
+      toast.push('error', (e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  if (error) return <ErrorState error={error} onRetry={refetch} />
+  if (!data) return <LoadingBlock rows={2} />
+  const pool = data.people.filter((p) => p.in_pool).map((p) => p.id)
+  const togglePerson = (id: number) =>
+    save({ pool: pool.includes(id) ? pool.filter((x) => x !== id) : [...pool, id] }, 'Pool updated.')
+  const active = data.people.filter((p) => p.is_active)
+
+  return (
+    <section className="card p-5" aria-labelledby="assign-heading" data-testid="assignment-settings">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 id="assign-heading" className="t-title mb-1">Automatic assignment</h2>
+          <p className="t-muted max-w-2xl text-sm">
+            New leads that arrive without an owner (intake, or CSV rows with no owner) go to whoever below has the
+            fewest open leads. Ties go to whoever has waited longest for one.
+          </p>
+        </div>
+        <label className="flex items-center gap-2 text-sm font-medium text-ink-800">
+          <input type="checkbox" checked={data.auto_assign} disabled={busy !== null}
+            onChange={(e) => save({ auto_assign: e.target.checked }, e.target.checked ? 'Automatic assignment is on.' : 'Automatic assignment is off.')} />
+          {data.auto_assign ? 'On' : 'Off'}
+        </label>
+      </div>
+
+      <p className="label mt-4">Who takes new leads</p>
+      {active.length === 0 ? (
+        <p className="text-sm text-ink-500">Nobody has signed in yet. People appear here after their first sign-in.</p>
+      ) : (
+        <ul className="divide-y divide-hairline rounded-lg border border-hairline">
+          {active.map((p) => (
+            <li key={p.id} className="flex items-center gap-3 px-3 py-2 text-sm">
+              <input type="checkbox" id={`pool-${p.id}`} checked={p.in_pool} disabled={busy !== null}
+                onChange={() => togglePerson(p.id)} />
+              <label htmlFor={`pool-${p.id}`} className="min-w-0 flex-1 truncate text-ink-800">
+                {p.name}{p.email && p.email !== p.name ? <span className="ml-1.5 text-ink-400">{p.email}</span> : null}
+              </label>
+              <span className="nums shrink-0 text-caption text-ink-500">{p.open_leads} open</span>
+              <span className="hidden w-36 shrink-0 text-right text-caption text-ink-400 sm:block">
+                {p.last_assigned_at ? `last given one ${relativeTime(p.last_assigned_at)}` : ''}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {data.auto_assign && pool.length === 0 && (
+        <div className="mt-3"><InlineNotice tone="warn">Nobody is in the pool, so new leads stay unassigned.</InlineNotice></div>
+      )}
+
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <button className="btn-ghost btn-sm" onClick={distribute} disabled={busy !== null || pool.length === 0 || data.unassigned_open === 0}>
+          {busy === 'distribute' ? <Spinner className="h-3 w-3" /> : <Shuffle className="h-3.5 w-3.5" />}
+          Distribute {data.unassigned_open} unassigned open lead{data.unassigned_open === 1 ? '' : 's'} now
+        </button>
+        <span className="text-caption text-ink-500">Closed leads are left alone. You can also assign a selection from the Leads page.</span>
       </div>
     </section>
   )

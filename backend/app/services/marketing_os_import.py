@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.models.enums import ActivityKind, LeadSource, LeadStatus
 from app.models.lead import Lead
 from app.services import leads_service
+from app.services import tasks as task_service
 
 TEXT_LIMITS = {
     "name": 200, "handle": 200, "email": 320, "phone": 60, "location": 200,
@@ -81,7 +82,7 @@ def import_database(db: Session, organization_id: int, path: str | Path) -> dict
         notes = record.get("notes") or ""
         if owner_text and owner is None:
             unknown_owners.add(owner_text)
-            notes = f"{notes} | Owner in ai-marketing-os: {owner_text}" if notes else                 f"Owner in ai-marketing-os: {owner_text}"
+            notes = (f"{notes} | " if notes else "") + f"Owner in ai-marketing-os: {owner_text}"
         lead = Lead(
             organization_id=organization_id,
             external_ref=ref,
@@ -108,6 +109,8 @@ def import_database(db: Session, organization_id: int, path: str | Path) -> dict
             db, lead, ActivityKind.CREATED, "Migrated from ai-marketing-os.",
             actor_label="migration", meta={"external_ref": ref, "status": lead.status},
         )
+        # Its next action becomes the lead's first task.
+        task_service.adopt_next_action(db, lead, actor_label="migration")
         created += 1
 
     db.commit()

@@ -14,6 +14,7 @@ import {
 import LeadModal from '../components/LeadModal'
 import AddLeadModal from '../components/AddLeadModal'
 import ImportModal from '../components/ImportModal'
+import BulkBar from '../components/BulkBar'
 
 const PAGE_SIZE = 50
 const DUE_LABELS: Record<string, string> = { overdue: 'Overdue follow-ups', today: 'Due today', week: 'Due this week' }
@@ -87,6 +88,10 @@ export default function Leads() {
     return qs.toString()
   }, [status, open, platform, source, minScore, due, today, search, owner, sort.key, sort.order])
   useEffect(() => setPage(0), [filterQs])
+  // Admin bulk selection: cleared whenever the filters change.
+  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [selectingAll, setSelectingAll] = useState(false)
+  useEffect(() => setSelected(new Set()), [filterQs])
 
   const list = useApi<LeadPage>(`/leads?${filterQs}&limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`)
   const summary = useApi<Summary>(`/leads/summary?today=${today}`)
@@ -167,6 +172,30 @@ export default function Leads() {
     owner && !isAdmin && { key: 'owner', label: `Owner: ${ownerName(owner)}` },
   ].filter(Boolean) as { key: string; label: string }[]
   const data = list.data
+  const pageIds = data?.items.map((l) => l.id) ?? []
+  const pageSelected = pageIds.length > 0 && pageIds.every((id) => selected.has(id))
+  const toggle = (id: number) => setSelected((prev) => {
+    const next = new Set(prev)
+    if (next.has(id)) next.delete(id); else next.add(id)
+    return next
+  })
+  const togglePage = () => setSelected((prev) => {
+    const next = new Set(prev)
+    pageIds.forEach((id) => (pageSelected ? next.delete(id) : next.add(id)))
+    return next
+  })
+  async function selectAllMatching() {
+    setSelectingAll(true)
+    try {
+      const res = await api.get<{ ids: number[]; total: number; capped: boolean }>(`/leads/ids?${filterQs}`)
+      setSelected(new Set(res.ids))
+      if (res.capped) toast.push('info', `Selected the first ${res.ids.length.toLocaleString()} of ${res.total.toLocaleString()}: bulk actions take up to 1,000 at a time.`)
+    } catch (e) {
+      toast.push('error', (e as Error).message)
+    } finally {
+      setSelectingAll(false)
+    }
+  }
   const lastPage = data ? Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1) : 0
 
   return (
@@ -262,6 +291,19 @@ export default function Leads() {
         )}
       </div>
 
+      {isAdmin && selected.size > 0 && (
+        <BulkBar ids={[...selected]} people={people} onClear={() => setSelected(new Set())}
+          onDone={() => { setSelected(new Set()); reload() }} />
+      )}
+      {isAdmin && pageSelected && data && data.total > selected.size && (
+        <p className="mb-3 text-sm text-ink-600">
+          {selected.size === pageIds.length ? `All ${pageIds.length} on this page are selected.` : `${selected.size} selected.`}{' '}
+          <button className="font-medium text-brand-600 underline" onClick={selectAllMatching} disabled={selectingAll}>
+            {selectingAll ? 'Selecting…' : `Select all ${data.total.toLocaleString()} matching leads`}
+          </button>
+        </p>
+      )}
+
       {list.loading && !data && <div className="card"><LoadingBlock label="Loading leads…" rows={4} /></div>}
       {list.error ? <ErrorState error={list.error} onRetry={list.refetch} /> : null}
 
@@ -286,6 +328,11 @@ export default function Leads() {
             <table className="w-full min-w-[980px] text-sm">
               <thead className="border-b border-hairline bg-ink-50 text-left">
                 <tr className="t-eyebrow">
+                  {isAdmin && (
+                    <th className="w-8 px-3 py-2.5">
+                      <input type="checkbox" aria-label="Select every lead on this page" checked={pageSelected} onChange={togglePage} />
+                    </th>
+                  )}
                   {COLUMNS.map((c) => (
                     <th
                       key={c.label} className="whitespace-nowrap px-3 py-2.5 font-medium"
@@ -303,7 +350,14 @@ export default function Leads() {
               </thead>
               <tbody className="divide-y divide-hairline">
                 {data.items.map((lead) => (
-                  <tr key={lead.id} onClick={() => setOpenId(lead.id)} className="cursor-pointer hover:bg-brand-50/50">
+                  <tr key={lead.id} onClick={() => setOpenId(lead.id)}
+                    className={`cursor-pointer hover:bg-brand-50/50 ${selected.has(lead.id) ? 'bg-brand-50/60' : ''}`}>
+                    {isAdmin && (
+                      <td className="w-8 px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
+                        <input type="checkbox" aria-label={`Select ${lead.name || 'lead'}`} checked={selected.has(lead.id)}
+                          onChange={() => toggle(lead.id)} />
+                      </td>
+                    )}
                     <td className="max-w-[190px] px-3 py-2.5">
                       {/* The button is what makes the row reachable by keyboard. */}
                       <button className="block max-w-full truncate text-left font-medium text-ink-900 hover:underline">{lead.name || '—'}</button>

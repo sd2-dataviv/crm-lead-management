@@ -26,10 +26,11 @@ from app.models.enums import (
     LeadSource,
     LeadStatus,
 )
-from app.models.lead import Lead, LeadActivity
+from app.models.lead import Lead, LeadActivity, LeadTask
 from app.models.org import Organization, User
 from app.schemas.lead import IntakeItem, LeadCreate
 from app.services import privacy
+from app.services import tasks as task_service
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +38,10 @@ logger = logging.getLogger(__name__)
 NULLABLE_FIELDS = {"value_estimate", "next_action_due", "owner_id"}
 
 FIELD_LABELS = {
-    "next_action": "next action",
-    "next_action_due": "due date",
     "value_estimate": "estimated value",
 }
+#: Kept on the lead as a copy of its earliest open task; writes go to the tasks.
+TASK_FIELDS = ("next_action", "next_action_due")
 
 
 # ---------------------------------------------------------------- visibility
@@ -155,6 +156,8 @@ def create_lead(
     origin: str = "Lead added by hand.",
     commit: bool = True,
 ) -> Lead:
+    data = dict(data)
+    next_action, next_due = data.pop("next_action", ""), data.pop("next_action_due", None)
     lead = Lead(organization_id=organization_id, status=LeadStatus.NEW, **data)
     if lead.consent and lead.consent != "unknown":
         lead.consent_at = utcnow()
@@ -162,10 +165,17 @@ def create_lead(
     db.flush()
     log(db, lead, ActivityKind.CREATED, origin, actor_label=actor_label,
         meta={"source": lead.source})
+    if next_action or next_due:
+        # A next action given with the lead becomes its first task.
+        task_service.add(db, lead, title=next_action, due=next_due, assignee_id=lead.owner_id,
+                         actor_label=actor_label)
     return _saved(db, lead) if commit else lead
 
 
-def update_lead(db: Session, lead: Lead, changes: dict, *, actor_label: str) -> Lead:
+def update_lead(db: Session, lead: Lead, changes: dict, *, actor_label: str, commit: bool = True) -> Lead:
+    changes = dict(changes)
+    task_change = {f: changes.pop(f) for f in TASK_FIELDS if f in changes}
+    previous_owner = lead.owner_id
     changed: list[str] = []
     for field, value in changes.items():
         if value is None and field not in NULLABLE_FIELDS:
@@ -183,16 +193,23 @@ def update_lead(db: Session, lead: Lead, changes: dict, *, actor_label: str) -> 
             db.flush()
             db.expire(lead, ["owner"])
             parts.append(f"Assigned to {lead.owner_name}." if lead.owner_id else "Unassigned.")
+            task_service.follow_owner(db, lead, previous_owner)
         rest = [FIELD_LABELS.get(f, f) for f in changed if f != "owner_id"]
         if rest:
             parts.append(f"Updated {', '.join(rest)}.")
         log(db, lead, ActivityKind.UPDATED, " ".join(parts), actor_label=actor_label,
             meta={"fields": changed})
-    return _saved(db, lead)
+    if task_change:
+        # The single next-action fields of v1 and the agent API: they edit the first open task.
+        task_service.set_next_action(
+            db, lead, title=task_change.get("next_action"),
+            due=task_change["next_action_due"] if "next_action_due" in task_change else task_service._UNSET,
+            actor_label=actor_label)
+    return _saved(db, lead) if commit else lead
 
 
 def set_status(
-    db: Session, lead: Lead, status: str, *, actor_label: str, reason: str = ""
+    db: Session, lead: Lead, status: str, *, actor_label: str, reason: str = "", commit: bool = True
 ) -> Lead:
     """Move a lead to another stage. Always attributed to a person."""
     if status not in set(LeadStatus):
@@ -234,7 +251,7 @@ def set_status(
     # The score at the moment of the decision: what calibration (AI-2) measures.
     log(db, lead, ActivityKind.STATUS, body, actor_label=actor_label,
         meta={"from": previous, "to": status, "reason": reason, "score": lead.score})
-    return _saved(db, lead)
+    return _saved(db, lead) if commit else lead
 
 
 def add_activity(db: Session, lead: Lead, kind: str, body: str, *, actor_label: str) -> Lead:
@@ -245,7 +262,7 @@ def add_activity(db: Session, lead: Lead, kind: str, body: str, *, actor_label: 
 
 
 MERGE_FILL = ("email", "phone", "company", "location", "handle", "platform", "interest", "message",
-              "next_action", "next_action_due", "value_estimate", "owner_id")
+              "value_estimate", "owner_id")
 
 
 def merge_leads(db: Session, keep: Lead, other: Lead, *, actor_label: str) -> dict:
@@ -272,6 +289,9 @@ def merge_leads(db: Session, keep: Lead, other: Lead, *, actor_label: str) -> di
 
     moved = (db.query(LeadActivity).filter(LeadActivity.lead_id == other.id)
              .update({LeadActivity.lead_id: keep.id}, synchronize_session=False))
+    # Their tasks come across too.
+    moved_tasks = (db.query(LeadTask).filter(LeadTask.lead_id == other.id)
+                   .update({LeadTask.lead_id: keep.id}, synchronize_session=False))
     # Its intake reference moves to the timeline, so re-sent intake still
     # recognises the message and does not re-create the lead.
     log(db, keep, ActivityKind.MERGED,
@@ -280,11 +300,14 @@ def merge_leads(db: Session, keep: Lead, other: Lead, *, actor_label: str) -> di
         + (f", filled {', '.join(FIELD_LABELS.get(f, f).replace('_id', '') for f in filled)}." if filled else "."),
         actor_label=actor_label, meta={"merged_lead_id": other.id, "filled": filled},
         external_ref=other.external_ref)
-    db.expire(other, ["activities"])
+    db.expire(other, ["activities", "tasks"])
+    db.expire(keep, ["tasks"])
     db.delete(other)
     db.flush()
+    task_service.sync(db, keep)
+    db.flush()
     db.expire(keep)
-    return {"moved_entries": moved, "filled": filled}
+    return {"moved_entries": moved, "moved_tasks": moved_tasks, "filled": filled}
 
 
 # -------------------------------------------------------------------- intake

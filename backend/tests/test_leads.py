@@ -126,8 +126,11 @@ def test_update_changes_only_what_was_sent_and_logs_it(client, make, user_id):
     assert updated["owner_id"] == riya and updated["owner_name"] == "Riya Rep"
     assert updated["next_action_due"] == due
     assert updated["email"] == "a@example.com" and updated["phone"] == "123"
-    assert updated["activities"][0]["kind"] == "updated"
-    assert "Assigned to Riya Rep." in updated["activities"][0]["body"]
+    entries = {a["kind"]: a["body"] for a in updated["activities"]}
+    assert "Assigned to Riya Rep." in entries["updated"]
+    # A due date sent the old way becomes a task for the new owner.
+    assert [(t["title"], t["due"], t["assignee_id"]) for t in updated["tasks"]] == [("Follow up", due, riya)]
+    assert entries["task"].startswith("Task added: Follow up")
 
 
 def test_update_null_clears_nullable_fields_and_is_ignored_elsewhere(client, make):

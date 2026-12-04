@@ -18,6 +18,7 @@ from app.models.lead import Lead
 from app.models.org import User
 from app.schemas.lead import (
     ActivityCreate,
+    BulkRequest,
     EraseRequest,
     LeadCreate,
     LeadDetail,
@@ -26,7 +27,7 @@ from app.schemas.lead import (
     LeadUpdate,
     StatusRequest,
 )
-from app.services import audit, csv_io, leads_service, privacy
+from app.services import assignment, audit, bulk, csv_io, leads_service, privacy
 from app.services.identity import label
 
 router = APIRouter(prefix="/leads", tags=["leads"])
@@ -202,6 +203,47 @@ def export_leads(
     )
 
 
+@router.get("/ids")
+def matching_ids(
+    filters: LeadFilters = Depends(),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """Admin only. Ids of every lead matching the filters (up to the bulk
+    limit), for "select all" on the Leads page."""
+    query = filters.apply(db, admin.organization_id, admin)
+    total = query.count()
+    ids = [lead_id for (lead_id,) in query.with_entities(Lead.id).order_by(*filters.ordering()).limit(bulk.MAX_BULK)]
+    return {"ids": ids, "total": total, "capped": total > len(ids)}
+
+
+@router.post("/bulk")
+def bulk_action(payload: BulkRequest, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    """Admin only. Assign (to a person, or automatically), move to a stage, add a
+    task to, or delete a selection of leads — all or nothing."""
+    if payload.action == "assign":
+        _check_owner(db, payload.owner_id, admin)
+    if payload.action == "delete" and not payload.confirm:
+        raise HTTPException(status_code=400, detail="Deleting needs confirm: true.")
+    try:
+        result = bulk.run(db, admin, payload.ids, payload.action, owner_id=payload.owner_id,
+                          status=payload.status, reason=payload.reason, title=payload.title, due=payload.due)
+    except bulk.BulkError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    detail = {k: v for k, v in result.items() if k != "by_person"}
+    if payload.action == "status":
+        detail["status"] = str(payload.status)
+    if payload.action == "assign":
+        detail["owner_id"] = payload.owner_id
+    detail["ids"] = payload.ids[:200]
+    audit.record(db, admin.organization_id, f"lead.bulk_{payload.action}", actor=admin, target_type="lead",
+                 summary=f"Bulk {payload.action.replace('_', ' ')}: {result['changed']} of {result['selected']} lead(s)",
+                 detail=detail, commit=False)
+    db.commit()
+    return result
+
+
 @router.post("/import")
 def import_leads(
     file: UploadFile = File(...),
@@ -232,6 +274,8 @@ def import_leads(
                  detail={"rows": len(rows), "created": result["created"],
                          "skipped_duplicates": result["skipped_duplicates"], "errors": result["error_count"]})
     result["ai_scoring_queued"] = ai_jobs.auto_score(db, user.organization_id, lead_ids, "import")
+    # Rows with no owner go to the least-loaded person, if automatic assignment is on.
+    result["auto_assigned"] = assignment.auto_assign_new(db, user.organization_id, lead_ids)["assigned"]
     return result
 
 

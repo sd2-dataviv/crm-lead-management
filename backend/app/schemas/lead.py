@@ -142,8 +142,74 @@ class LeadOut(LeadFields):
     updated_at: datetime
 
 
+class TaskOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    lead_id: int
+    title: str
+    due: date | None = None
+    assignee_id: int | None = None
+    assignee_name: str = ""
+    done_at: datetime | None = None
+    done_by_label: str = ""
+    created_by_label: str = ""
+    created_at: datetime
+
+
+class TaskCreate(BaseModel):
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    due: date | None = None
+    #: Left out: the lead's owner. null: nobody yet (admins).
+    assignee_id: int | None = None
+
+
+class TaskUpdate(BaseModel):
+    """Only the fields sent are changed; `due: null` clears the date."""
+
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)] | None = None
+    due: date | None = None
+    assignee_id: int | None = None
+    done: bool | None = None
+
+
 class LeadDetail(LeadOut):
     activities: list[ActivityOut] = []
+    tasks: list[TaskOut] = []
+
+
+class LeadBrief(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+    company: str = ""
+    status: str
+    score: float
+    owner_name: str = ""
+
+
+class TaskWithLead(TaskOut):
+    lead: LeadBrief
+
+
+class TaskPage(BaseModel):
+    items: list[TaskWithLead]
+    counts: dict[str, int]
+    total: int
+
+
+class BulkRequest(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=1000)
+    action: Literal["assign", "auto_assign", "status", "task", "delete"]
+    #: assign: the new owner; null unassigns.
+    owner_id: int | None = None
+    #: status
+    status: LeadStatus | None = None
+    reason: _text(2000) = ""
+    #: task
+    title: Line = ""
+    due: date | None = None
+    #: delete: must be true.
+    confirm: bool = False
 
 
 class LeadPage(BaseModel):

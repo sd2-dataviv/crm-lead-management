@@ -22,6 +22,9 @@ class Organization(Base, IdMixin, TimestampMixin):
     ai_auto_score: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     #: Admin's cap on AI jobs per day; NULL means AI_DAILY_JOB_LIMIT.
     ai_daily_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    #: Give unassigned new leads (intake, CSV) to whoever in the pool has the
+    #: fewest open leads.
+    auto_assign: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
 class User(Base, IdMixin, TimestampMixin):
@@ -43,6 +46,10 @@ class User(Base, IdMixin, TimestampMixin):
     role: Mapped[str] = mapped_column(String(32), default=UserRole.USER, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    #: In the automatic-assignment pool (chosen by an admin).
+    takes_new_leads: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    #: When automatic assignment last gave them a lead: breaks ties fairly.
+    last_assigned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     @property
     def is_admin(self) -> bool:

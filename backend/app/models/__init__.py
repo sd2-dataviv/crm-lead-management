@@ -1,6 +1,6 @@
 from app.models.ai import AIJob
-from app.models.lead import Lead, LeadActivity
+from app.models.lead import Lead, LeadActivity, LeadTask
 from app.models.ops import AuditEvent, IntakeKey, Suppression
 from app.models.org import Organization, User
 
-__all__ = ["AIJob", "AuditEvent", "IntakeKey", "Lead", "LeadActivity", "Organization", "Suppression", "User"]
+__all__ = ["AIJob", "AuditEvent", "IntakeKey", "Lead", "LeadActivity", "LeadTask", "Organization", "Suppression", "User"]

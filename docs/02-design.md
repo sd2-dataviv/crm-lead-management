@@ -34,6 +34,8 @@ backend/app/
   api/v1/intake.py       POST /intake/leads (X-Intake-Token = an intake key; rate-limited)
   api/v1/admin.py        settings · intake keys · erasure block list · audit log · system · backups
   api/v1/ai.py           AI: status · jobs · ask · per-lead score/summary/draft/duplicates/merge · admin page
+  api/v1/tasks.py        tasks on a lead (add · edit · tick · remove) and GET /tasks across leads
+  api/v1/reports.py      GET /reports
   ai/llm.py              the Ollama client (JSON-schema output), a canned stand-in (fake://), cached status
   ai/guard.py            what the model may see: scrubbing, placeholders, untrusted-data framing
   ai/tasks.py            score · summary · draft · ask · themes: prompt, schema, checks, apply
@@ -51,14 +53,20 @@ backend/app/
   core/ratelimit.py           in-memory sliding-window limiter
   db/migrate.py               Alembic upgrade under a Postgres advisory lock
   services/leads_service.py   all business rules: funnel moves, timeline, duplicates, intake, reporting
+  services/tasks.py           tasks per lead; keeps the lead's next action = its earliest open task
+  services/assignment.py      least-loaded automatic assignment and its pool
+  services/bulk.py            bulk assign / auto-assign / stage / task / delete (one transaction)
+  services/reports.py         trends, source & platform performance, time in stage, forecast, people
   services/csv_io.py          CSV parse (header aliases, encodings) and export (formula neutralising)
   services/marketing_os_import.py   reads an ai-marketing-os DB read-only
-  models/lead.py         Lead, LeadActivity
+  models/lead.py         Lead, LeadActivity, LeadTask
   schemas/lead.py        request/response validation
   cli.py                 migrate · seed-demo · import-marketing-os
 frontend/src/
-  pages/Dashboard.tsx  Leads.tsx (with the Ask box)  Pipeline.tsx  AI.tsx  Settings.tsx  Audit.tsx  System.tsx (admin)
-  components/LeadModal.tsx  AiPanel.tsx  AddLeadModal.tsx  ImportModal.tsx  SignIn.tsx  ui.tsx  Layout.tsx
+  pages/Dashboard.tsx  Leads.tsx (Ask box, bulk selection)  Pipeline.tsx  Tasks.tsx  Reports.tsx
+        AI.tsx  Settings.tsx  Audit.tsx  System.tsx (admin)
+  components/LeadModal.tsx  TaskList.tsx  BulkBar.tsx  AiPanel.tsx  AddLeadModal.tsx  ImportModal.tsx  SignIn.tsx
+        charts.tsx (SVG line/bar charts)  ui.tsx  Layout.tsx
   lib/ai.ts            job polling, AI status
   lib/platformAuth.ts  finds the platform token (gate script, #sso_token), password sign-in, sign-out
   lib/auth.tsx         session state: who is signed in, isAdmin
@@ -115,6 +123,15 @@ rows (`test_migrations` guards this).
 **`ai_auto_score`** and **`ai_daily_limit`** (NULL means `AI_DAILY_JOB_LIMIT`). Timeline kinds gain `message`
 (a WhatsApp or DM sent) and `ai` (the AI's score). Migration `0004` adds them. Existing leads get
 `score_source = ""`, so the AI may score them.
+
+**`lead_tasks`** (v2 phase 4) — a lead's to-do list: `title`, `due` (date), `assignee_id` (FK → `users`,
+SET NULL), `done_at` / `done_by_label`, `created_by_label`. Cascades with the lead. The lead's `next_action` /
+`next_action_due` are now a **copy of its earliest open task** (soonest due, undated last), kept by
+`services/tasks.sync()`. Everything that reads them (the due filters, sorting, the dashboard's follow-up
+counts, CSV export, the AI's facts) is unchanged. **`organizations.auto_assign`**, **`users.takes_new_leads`**
+(the pool) and **`users.last_assigned_at`** (tie-break) drive automatic assignment. Timeline kind `task` records
+a task added, done, reopened, rescheduled, handed over or removed. Migration `0005` adds them and turns every
+existing next action (or bare due date) into an open task for the lead's owner.
 
 **`organizations`** — one per deployment (WorkflowHub runs one copy of the app per organisation). Every query
 is still scoped by `org_id`.
@@ -236,6 +253,33 @@ at head and refuses to start otherwise; `python -m app.cli migrate` then runs as
 - **Running more than one API process** is safe: claiming is a conditional update, so two workers never run
   the same job. Limits are counted in the database, except the per-person request rate, which is in memory.
 
+## Tasks, assignment, bulk actions and reports (v2 phase 4)
+
+- **Tasks replace the single next action, without breaking it.** A lead has any number of tasks; its earliest
+  open one is copied onto the lead. Old callers that `PATCH` `next_action` / `next_action_due` (agents, the
+  ai-marketing-os import, CSV columns) edit that first task, add one if there is none, or remove it when both
+  are cleared. Who may be given a task: someone who can see the lead. A user can give one to themselves or the
+  lead's owner; an admin to anyone who can see it, or to nobody yet. When a lead changes hands, its open tasks
+  that were the previous owner's (or nobody's) follow it. Tasks on closed leads stay on the lead but are not
+  "due" anywhere.
+- **Least-loaded assignment.** With it switched on, a lead that arrives without an owner (intake, or a CSV row
+  with no owner) goes to the active person in the pool with the fewest **open** leads; ties go to whoever has
+  waited longest since their last automatic lead (within one batch, by turn, since the clock may not tick).
+  Admins can also distribute the open unassigned backlog, or auto-assign a selection from the Leads page.
+  Leads typed in by hand are not auto-assigned: a user's are theirs, and an admin chose.
+- **Bulk actions are admin-only and all-or-nothing.** Up to 1,000 leads per call. Each lead goes through the
+  same code as a single change, so its timeline says what happened and who did it; the batch is one
+  transaction and one audit event (`lead.bulk_assign`, `…_auto_assign`, `…_status`, `…_task`, `…_delete`).
+  "Select all matching" fetches the ids for the current filters (`GET /leads/ids`).
+- **Reports are computed from what is already recorded**: each lead's creation and value, and the timeline's
+  stage changes. Trends count events in the period they happened. Source and platform performance looks at
+  leads created in the range. **Win rate = converted ÷ (converted + lost)**; "not qualified" is not a lost
+  sale. A user's report covers the leads they can see, but two numbers use the whole organisation's history,
+  because they are rates, not records: each stage's **win chance** (forecast) and its **usual time** (75th
+  percentile of past stays, which defines "stuck"). Below 5 examples a stage falls back to the overall win rate
+  or a 14-day default, and says so. Leads from v1 or ai-marketing-os count from the first stage change their
+  timeline has.
+
 ## Key decisions
 
 | Decision | Reasoning |
@@ -264,6 +308,10 @@ at head and refuses to start otherwise; `python -m app.cli migrate` then runs as
 | **Placeholders for names** (phase 3) | A draft needs to greet someone, but the model does not need to know who. It writes `{first_name}`, and the app fills it in. |
 | **Scoring sees evidence, not decisions** (phase 3) | With the stage visible, the model cited "marked as converted" as evidence, and calibration measured the score against itself (AUC 0.87, falling to 0.56 once removed). |
 | **Duplicates by rules, not the model** (phase 3) | Phone and email formats, name order and initials are well-defined problems. Rules are instant, explainable and private. The model adds nothing but latency. |
+| **The lead keeps a copy of its first task** (phase 4) | The follow-up filters, sorting, dashboard counts and export were all built on `next_action_due`. Keeping it as a maintained copy means none of them changed, and the list stays one indexed query instead of a join with a subquery. |
+| **Least-loaded, not round-robin** (phase 4) | Round-robin ignores that one person may already have twice the open work; counting open leads evens out the real load, and the tie-break keeps it fair on quiet days. |
+| **Bulk actions reuse the single-lead code** (phase 4) | A bulk "lost" must still need a reason, record who decided and the score at that moment (calibration reads it), and hand over tasks on reassignment. One path means one set of rules. |
+| **No ROI without spend** (phase 4) | The CRM records no marketing spend, so the source report shows return (won value, conversion, deal size, time to convert), and says so. |
 | **The CRM never sends a message** (phase 3) | Sending would need a mail or WhatsApp integration, and would put a model's text in front of a customer. A person sends from their own account and marks it sent. |
 
 ## API summary
@@ -281,6 +329,13 @@ at head and refuses to start otherwise; `python -m app.cli migrate` then runs as
 | `POST /api/v1/leads/{id}/activities` | `{kind, body}`. |
 | `POST /api/v1/intake/leads` | `{items: [...]}`, up to 500 per call. |
 | `GET /api/v1/users` | **Admin.** People a lead can be assigned to. |
+| `POST /api/v1/leads/{id}/tasks` | `{title, due, assignee_id?}`; without `assignee_id` the lead's owner. Returns the lead. |
+| `PATCH` / `DELETE /api/v1/leads/{id}/tasks/{task_id}` | `{title, due, assignee_id, done}` (only what is sent) / remove. Returns the lead. |
+| `GET /api/v1/tasks?assignee=&due=&done=&today=` | Open tasks on open leads, soonest first, with counts (`overdue`, `today`, `week`, `none`, `all`). `assignee`: `me`, or for admins `all`, `unassigned` or an id. `done=true`: the last 14 days' done tasks. |
+| `GET /api/v1/leads/ids?…` | **Admin.** Ids of every lead matching the list filters (up to 1,000), for "select all". |
+| `POST /api/v1/leads/bulk` | **Admin.** `{ids, action: assign\|auto_assign\|status\|task\|delete, owner_id, status, reason, title, due, confirm}`. |
+| `GET` / `PATCH /api/v1/assignment`, `POST /api/v1/assignment/distribute` | **Admin.** Automatic assignment on/off and the pool (`{auto_assign, pool: [ids]}`); hand out the open unassigned backlog. |
+| `GET /api/v1/reports?days=&period=week\|month&today=` | Trends, by source, by platform, time in stage (with stuck leads), forecast and people, for the leads the caller can see. |
 | `GET /api/v1/leads/{id}/personal-data` | **Admin.** Everything held about the person, as a JSON download. |
 | `POST /api/v1/leads/{id}/erase` | **Admin.** `{reason, block_future}`: erase at the person's request. |
 | `GET` / `PATCH /api/v1/settings` | **Admin.** Organisation name, promotion threshold; read-only admins, version, retention. |

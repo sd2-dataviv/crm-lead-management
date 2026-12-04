@@ -1,8 +1,8 @@
 # CRM Lead Management
 
 Capture, qualify and follow up on leads. Extracted from the Leads module of **ai-marketing-os** and grown into
-a standalone CRM: a pipeline board, follow-up tracking, a full activity timeline per lead, CSV import/export,
-and an intake API so ai-marketing-os (or any web form) can keep feeding it.
+a standalone CRM: a pipeline board, tasks per lead, a full activity timeline, automatic assignment, bulk
+actions, reports, CSV import/export, and an intake API so ai-marketing-os (or any web form) can keep feeding it.
 
 The rule it keeps from the original: **the AI scores, a human qualifies.** A score never moves a lead; every
 stage change records who made it, and closing a lead as disqualified or lost needs a reason.
@@ -20,14 +20,18 @@ It is hosted on **WorkflowHub** as an application. People sign in with their Wor
 |---|---|---|
 | Sees | Leads they created or that are assigned to them | Every lead |
 | Add leads, edit, move stages, log activity | ✓ (their own leads) | ✓ |
-| Assign / reassign owners | — | ✓ |
+| Tasks: add, tick off, reschedule | ✓ (for themselves or the lead's owner) | ✓ (for anyone who can see the lead) |
+| Reports | ✓ (their own leads) | ✓ (everyone's) |
+| Assign / reassign owners, automatic assignment | — | ✓ |
+| Bulk actions (assign, stage, task, delete) | — | ✓ |
 | Delete leads | — | ✓ |
 | CSV import and export | — | ✓ |
 | Settings, intake keys, audit log, system health, backups | — | ✓ |
 | Download a person's data, erase a person | — | ✓ |
 
 - **Who is an admin:** anyone whose email is in `CRM_ADMIN_EMAILS`. Everyone else who signs in is a `user`.
-- **Leads from intake** arrive unassigned, so only admins see them until an admin assigns them.
+- **Leads from intake** arrive unassigned, so only admins see them until an admin assigns them, unless
+  [automatic assignment](#tasks-assignment-bulk-actions-and-reports) is on.
 
 **`AUTH_MODE`** decides how sign-in works:
 
@@ -164,6 +168,25 @@ and longer when the server has to load the model first.
   pass or fail for each. Run it before changing the model or a prompt. The cases include obvious intent and
   non-intent, Hinglish, a lead that went quiet, prompt injection, off-topic questions, links planted in a
   message, a Hindi WhatsApp reply and theme counts.
+
+## Tasks, assignment, bulk actions and reports
+
+- **Tasks.** Each lead has a task list in its window: a title, an optional due date, and who it is for. A lead's
+  *next action* is its earliest open task, so the dashboard's overdue and due-today counts, the follow-up
+  filters and "sort by next action" work as before. The **Tasks** page lists open tasks across leads: overdue,
+  today, the next 7 days, undated, and what was done lately. Admins can see anyone's. Closed leads' tasks are
+  not counted as due.
+- **Automatic assignment** (Settings → Automatic assignment). Pick who takes new leads and switch it on. A lead
+  arriving without an owner, from intake or a CSV row with no owner, goes to whoever has the fewest open leads;
+  ties go to whoever has waited longest. **Distribute now** hands out the open unassigned backlog.
+- **Bulk actions** (admins, on the Leads page). Tick leads, or the page, or "select all matching". Then assign
+  them (to a person, to nobody, or automatically), move them to a stage (one reason for all), add a task to each,
+  or delete them. Each lead's timeline records the change; the batch is one audit event.
+- **Reports.** Leads per week or month, and the decisions made. Won value and win rate. Performance by source
+  and platform: conversion, won value, average deal and days to convert. There is no spend data, so this is
+  return, not ROI. How long leads stay in each stage, and who is stuck longer than usual. A forecast that
+  weights the open pipeline by each stage's win chance. Per-person figures, including speed to first contact.
+  A user's report covers their own leads.
 
 ## Running it in production
 
@@ -340,7 +363,8 @@ then drive the main journeys:
 - an intake key from creation to revocation;
 - erasure, consent and the pipeline drag-and-drop;
 - the System page;
-- the AI assistant: scoring, summary, a draft marked as sent, a question turned into filters, and the admin page.
+- the AI assistant: scoring, summary, a draft marked as sent, a question turned into filters, and the admin page;
+- a task from a lead to the Tasks page and ticked off; bulk assign and close; the Reports page.
 
 The browser tests use the canned model (`LLM_BASE_URL=fake://`), so they need no model server.
 

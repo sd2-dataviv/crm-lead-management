@@ -213,7 +213,29 @@ export interface Activity {
   occurred_at: string
 }
 
-export interface LeadDetail extends Lead { activities: Activity[] }
+export interface Task {
+  id: number
+  lead_id: number
+  title: string
+  due: string | null
+  assignee_id: number | null
+  assignee_name: string
+  done_at: string | null
+  done_by_label: string
+  created_by_label: string
+  created_at: string
+}
+export interface TaskWithLead extends Task {
+  lead: { id: number; name: string; company: string; status: LeadStatus; score: number; owner_name: string }
+}
+export interface TaskPage {
+  items: TaskWithLead[]
+  /** overdue, today, week (overdue included), none (no date), all */
+  counts: Record<string, number>
+  total: number
+}
+
+export interface LeadDetail extends Lead { activities: Activity[]; tasks: Task[] }
 export interface LeadPage { items: Lead[]; total: number; limit: number; offset: number }
 
 export interface Summary {
@@ -249,6 +271,68 @@ export interface ImportResult {
   ignored_columns: string[]
   unknown_owners: string[]
   ai_scoring_queued?: number
+  auto_assigned?: number
+}
+
+export type BulkAction = 'assign' | 'auto_assign' | 'status' | 'task' | 'delete'
+export interface BulkResult {
+  action: BulkAction
+  selected: number
+  changed: number
+  unchanged: number
+  not_found: number
+  by_person?: Record<string, number>
+}
+
+/* ----------------------------------------------------------- assignment */
+export interface PoolPerson {
+  id: number
+  name: string
+  email: string | null
+  is_active: boolean
+  in_pool: boolean
+  open_leads: number
+  last_assigned_at: string | null
+}
+export interface Assignment { auto_assign: boolean; people: PoolPerson[]; unassigned_open: number }
+
+/* --------------------------------------------------------------- reports */
+export interface TrendRow {
+  start: string; label: string; created: number; qualified: number; converted: number; lost: number
+  disqualified: number; won_value: number; win_rate: number | null
+}
+export interface PerformanceRow {
+  key: string; leads: number; open: number; converted: number; lost: number; conversion_rate: number | null
+  won_value: number; average_deal: number | null; median_days_to_convert: number | null; open_value: number
+}
+export interface StageTime {
+  stage: LeadStatus; moved_on: number; median_days: number | null; p75_days: number | null
+  average_days: number | null; now_in_stage: number; now_median_days: number | null
+  stuck_after_days: number; stuck_basis: 'history' | 'default'; stuck: number
+}
+export interface StuckLead { id: number; name: string; stage: LeadStatus; days: number; usual_days: number; owner_name: string }
+export interface ForecastStage {
+  stage: LeadStatus; leads: number; value: number; without_value: number; probability: number | null
+  probability_basis: 'stage' | 'overall' | 'none'; closed_examples: number; weighted_value: number | null
+}
+export interface PersonRow {
+  owner_id: number | null; name: string; open: number; new: number; converted: number; lost: number
+  won_value: number; win_rate: number | null; overdue_tasks: number; not_contacted: number
+  median_hours_to_first_contact: number | null
+}
+export interface Report {
+  range: { since: string; until: string; days: number; period: 'week' | 'month' }
+  scope: 'organisation' | 'yours'
+  leads_in_scope: number
+  trends: TrendRow[]
+  by_source: PerformanceRow[]
+  by_platform: PerformanceRow[]
+  time_in_stage: { stages: StageTime[]; stuck_leads: StuckLead[]; stuck_total: number }
+  forecast: {
+    stages: ForecastStage[]; open_value: number; weighted_value: number; leads_without_value: number
+    closed_history: number; overall_win_rate: number | null
+  }
+  people: PersonRow[]
 }
 
 /* ------------------------------------------------------------ admin types */

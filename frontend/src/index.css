@@ -458,3 +458,28 @@
     transition-duration: 0.001ms !important;
   }
 }
+
+/* Chart colours (Reports). Categorical slots in fixed order, validated for
+   colour-blind separation against each theme's surface; chrome in text tokens. */
+.viz {
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --series-4: #f2a600;
+  --viz-grid: #e7e7e7;
+  --viz-axis: #c2c2c2;
+  --viz-ink: #191919;
+  --viz-ink-2: #666666;
+  --viz-surface: #ffffff;
+}
+:root[data-theme='dark'] .viz {
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --series-4: #d28e05;
+  --viz-grid: #303030;
+  --viz-axis: #474747;
+  --viz-ink: #efefef;
+  --viz-ink-2: #9c9c9c;
+  --viz-surface: rgb(23 26 31);
+}

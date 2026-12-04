@@ -19,7 +19,7 @@ from app.core.config import settings
 from app.core.ratelimit import RateLimiter
 from app.db.session import get_db
 from app.schemas.lead import IntakeRequest
-from app.services import audit, identity, intake_keys, leads_service
+from app.services import assignment, audit, identity, intake_keys, leads_service
 from app.services.intake_keys import Caller
 
 router = APIRouter(prefix="/intake", tags=["intake"])
@@ -63,7 +63,8 @@ def intake_leads(payload: IntakeRequest, caller: Caller = Depends(require_intake
                  db: Session = Depends(get_db)):
     """Promote inbound items with buying intent into leads. Safe to re-send.
 
-    New leads arrive unassigned, so only admins see them until assigned.
+    New leads arrive unassigned, so only admins see them until assigned —
+    unless automatic assignment is on.
     """
     org_id = identity.organization(db).id
     result = leads_service.intake(db, org_id, payload.items, actor_label=caller.label)
@@ -74,4 +75,6 @@ def intake_leads(payload: IntakeRequest, caller: Caller = Depends(require_intake
                  detail={"items": len(payload.items), **result})
     # New leads, and leads with a new message, get an in-house score (AI-1).
     ai_jobs.auto_score(db, org_id, lead_ids, "intake")
+    # Unassigned leads go to the least-loaded person, if automatic assignment is on.
+    result["auto_assigned"] = assignment.auto_assign_new(db, org_id, lead_ids)["assigned"]
     return result

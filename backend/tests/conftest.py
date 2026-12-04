@@ -41,8 +41,8 @@ from app.api import platform_auth  # noqa: E402
 from app.db.session import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.ai import AIJob  # noqa: E402
-from app.models.lead import Lead, LeadActivity  # noqa: E402
-from app.models.org import Organization  # noqa: E402
+from app.models.lead import Lead, LeadActivity, LeadTask  # noqa: E402
+from app.models.org import Organization, User  # noqa: E402
 
 #: What the fake auth service says about each token.
 TOKENS = {
@@ -126,9 +126,13 @@ def client(_client):
     with SessionLocal() as db:
         db.query(AIJob).delete()
         db.query(LeadActivity).delete()
+        db.query(LeadTask).delete()
         db.query(Lead).delete()
         for org in db.query(Organization):
             org.ai_enabled, org.ai_auto_score, org.ai_daily_limit = True, True, None
+            org.auto_assign = False
+        for person in db.query(User):
+            person.takes_new_leads, person.last_assigned_at = False, None
         db.commit()
     FAKE_LLM.calls.clear()
     FAKE_LLM.replies.clear()

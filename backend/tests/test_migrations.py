@@ -42,6 +42,8 @@ def test_v1_owner_names_become_users_or_notes(tmp_path):
     # rebuilds must not take them with it.
     con.execute("INSERT INTO lead_activities (organization_id, lead_id, kind, body, actor_label, meta, occurred_at) "
                 "SELECT 1, id, 'note', 'kept', 'Aman Kumar', '{}', '2026-01-01' FROM leads")
+    con.execute("UPDATE leads SET next_action = 'Send brochure', next_action_due = '2026-02-01' WHERE name = 'By name'")
+    con.execute("UPDATE leads SET next_action_due = '2026-03-01' WHERE name = 'Nobody'")
     con.commit()
     con.close()
 
@@ -52,7 +54,14 @@ def test_v1_owner_names_become_users_or_notes(tmp_path):
     role = con.execute("SELECT role FROM users WHERE id = 1").fetchone()[0]
     activities = con.execute("SELECT COUNT(*) FROM lead_activities").fetchone()[0]
     consent = {row[0] for row in con.execute("SELECT consent FROM leads")}
+    tasks = {name: (title, due, assignee) for name, title, due, assignee in con.execute(
+        "SELECT l.name, t.title, t.due, t.assignee_id FROM lead_tasks t JOIN leads l ON l.id = t.lead_id")}
+    next_actions = dict(con.execute("SELECT name, next_action FROM leads WHERE name = 'Nobody'"))
     con.close()
+
+    # 0005: each next action became the lead's first task, for its owner.
+    assert tasks == {"By name": ("Send brochure", "2026-02-01", 1), "Nobody": ("Follow up", "2026-03-01", None)}
+    assert next_actions == {"Nobody": "Follow up"}
 
     assert activities == 4, "timeline rows were lost in a table rebuild"
     assert consent == {"unknown"}  # 0003: existing leads have no recorded consent
