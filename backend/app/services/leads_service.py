@@ -27,8 +27,9 @@ from app.models.enums import (
     LeadStatus,
 )
 from app.models.lead import Lead, LeadActivity
-from app.models.org import User
+from app.models.org import Organization, User
 from app.schemas.lead import IntakeItem, LeadCreate
+from app.services import privacy
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +156,8 @@ def create_lead(
     commit: bool = True,
 ) -> Lead:
     lead = Lead(organization_id=organization_id, status=LeadStatus.NEW, **data)
+    if lead.consent and lead.consent != "unknown":
+        lead.consent_at = utcnow()
     db.add(lead)
     db.flush()
     log(db, lead, ActivityKind.CREATED, origin, actor_label=actor_label,
@@ -248,6 +251,14 @@ def _interest_from(item: IntakeItem) -> str:
     return item.message[:300]
 
 
+def promote_threshold(db: Session, organization_id: int) -> float:
+    """The admin's override from Settings, else PROMOTE_THRESHOLD."""
+    org = db.get(Organization, organization_id)
+    if org is not None and org.promote_threshold is not None:
+        return float(org.promote_threshold)
+    return float(settings.PROMOTE_THRESHOLD)
+
+
 def intake(
     db: Session, organization_id: int, items: list[IntakeItem], *, actor_label: str = "intake"
 ) -> dict:
@@ -265,15 +276,23 @@ def intake(
             model.organization_id == organization_id, model.external_ref.isnot(None)
         )
     }
-    result = {"created": 0, "merged": 0, "already_imported": 0, "below_threshold": 0}
+    result = {"created": 0, "merged": 0, "already_imported": 0, "below_threshold": 0, "suppressed": 0}
+    threshold = promote_threshold(db, organization_id)
 
     for item in items:
         ref = item.external_ref or None
         if ref and ref in seen:
             result["already_imported"] += 1
             continue
-        if item.category.lower() != "lead" and item.score < settings.PROMOTE_THRESHOLD:
+        if item.category.lower() != "lead" and item.score < threshold:
             result["below_threshold"] += 1
+            continue
+        if privacy.is_suppressed(db, organization_id, email=item.email, phone=item.phone,
+                                 handle=item.handle, platform=item.platform):
+            # Erased at their request: not added back, and nothing about them kept.
+            result["suppressed"] += 1
+            if ref:
+                seen.add(ref)
             continue
 
         when = item.received_at.replace(tzinfo=None) if item.received_at else utcnow()
@@ -310,6 +329,9 @@ def intake(
                 score=item.score,
                 score_reason=item.score_reason,
                 ai_analysis=item.analysis,
+                consent=item.consent,
+                consent_note=item.consent_note,
+                consent_at=utcnow() if item.consent != "unknown" else None,
             )
             db.add(lead)
             # Flush so the next item in this batch can find this lead as its duplicate.
@@ -353,6 +375,10 @@ def import_rows(
             errors.append({"row": number, "error": f"{field}: {first['msg']}"})
             continue
 
+        if privacy.is_suppressed(db, organization_id, email=payload.email, phone=payload.phone,
+                                 handle=payload.handle, platform=payload.platform):
+            errors.append({"row": number, "error": "This person asked for their data to be erased; not imported."})
+            continue
         if find_duplicate(db, organization_id, email=payload.email,
                           handle=payload.handle, platform=payload.platform):
             duplicates += 1

@@ -31,12 +31,20 @@ type Options = { method?: string; body?: unknown; form?: FormData; signal?: Abor
 /** Paths under /api/auth are absolute; everything else is relative to BASE. */
 const url = (path: string) => (path.startsWith('/api/') ? path : `${BASE}${path}`)
 
+/** Dev mode only: act as another person (the API ignores it in platform mode). */
+export const DEV_USER_KEY = 'crm_dev_user'
+export function devUser(): string {
+  try { return localStorage.getItem(DEV_USER_KEY) ?? '' } catch { return '' }
+}
+
 function headers(json: boolean): Record<string, string> {
   const h: Record<string, string> = {}
   // A FormData body must set its own multipart boundary header.
   if (json) h['Content-Type'] = 'application/json'
   const token = storedToken()
   if (token) h.Authorization = `Bearer ${token}`
+  const actAs = devUser()
+  if (actAs) h['X-Dev-User'] = actAs
   return h
 }
 
@@ -183,9 +191,14 @@ export interface Lead {
   next_action_due: string | null
   last_contacted_at: string | null
   value_estimate: number | null
+  consent: Consent
+  consent_note: string
+  consent_at: string | null
   created_at: string
   updated_at: string
 }
+
+export type Consent = 'unknown' | 'granted' | 'withdrawn'
 
 export interface Activity {
   id: number
@@ -233,3 +246,72 @@ export interface ImportResult {
   ignored_columns: string[]
   unknown_owners: string[]
 }
+
+/* ------------------------------------------------------------ admin types */
+export interface Settings {
+  organization_name: string
+  promote_threshold: number
+  promote_threshold_default: number
+  promote_threshold_overridden: boolean
+  admin_emails: string[]
+  auth_mode: 'platform' | 'dev'
+  legacy_intake_token_set: boolean
+  intake_rate_per_minute: number
+  audit_retention_days: number
+  blocked_identifiers: number
+  version: string
+}
+
+export interface IntakeKey {
+  id: number
+  name: string
+  prefix: string
+  state: 'active' | 'expiring' | 'expired' | 'revoked'
+  created_at: string
+  last_used_at: string | null
+  use_count: number
+  expires_at: string | null
+  revoked_at: string | null
+}
+export interface IntakeKeyCreated extends IntakeKey { key: string }
+
+export interface AuditEvent {
+  id: number
+  occurred_at: string
+  actor_id: number | null
+  actor_label: string
+  action: string
+  target_type: string
+  target_id: number | null
+  summary: string
+  detail: Record<string, any>
+  ip: string
+  request_id: string
+}
+export interface AuditPage { items: AuditEvent[]; total: number; limit: number; offset: number }
+
+export interface Check { ok: boolean; ms?: number; error?: string; skipped?: string; [k: string]: any }
+export interface SystemInfo {
+  status: 'ok' | 'degraded' | 'down'
+  version: string
+  auth_mode: string
+  checks: Record<'database' | 'schema' | 'auth_service' | 'backups', Check>
+  recent_errors: { at: string; logger: string; message: string; request_id: string; error?: string; where?: string }[]
+}
+
+export interface BackupFile { name: string; kind: 'scheduled' | 'pre-restore' | 'uploaded'; size: number; created_at: string }
+export interface BackupResult { ok: boolean; finished_at: string; message: string; file: string; size?: number }
+export type BackupStatus =
+  | { available: false; reason: string }
+  | {
+      available: true
+      service_alive: boolean
+      heartbeat_at: string | null
+      interval_hours: number
+      keep: number
+      last_backup: BackupResult | null
+      overdue: boolean
+      last_restore: BackupResult | null
+      pending: { backup: boolean; restore: { file: string; requested_by: string; requested_at: string } | null }
+      files: BackupFile[]
+    }

@@ -8,6 +8,15 @@ import SignIn from './components/SignIn'
 import Dashboard from './pages/Dashboard'
 import Leads from './pages/Leads'
 import Pipeline from './pages/Pipeline'
+import Settings from './pages/Settings'
+import Audit from './pages/Audit'
+import System from './pages/System'
+
+/** Admin pages: a user who follows a link lands on the dashboard instead. */
+function AdminOnly({ children }: { children: React.ReactNode }) {
+  const { isAdmin } = useAuth()
+  return isAdmin ? <>{children}</> : <Navigate to="/" replace />
+}
 
 function Ready({ children }: { children: React.ReactNode }) {
   const { user, loading, needsLogin, error, starting, waited, retry } = useAuth()
@@ -64,6 +73,9 @@ export default function App() {
                 <Route index element={<Dashboard />} />
                 <Route path="leads" element={<Leads />} />
                 <Route path="pipeline" element={<Pipeline />} />
+                <Route path="settings" element={<AdminOnly><Settings /></AdminOnly>} />
+                <Route path="audit" element={<AdminOnly><Audit /></AdminOnly>} />
+                <Route path="system" element={<AdminOnly><System /></AdminOnly>} />
               </Route>
               <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>

@@ -88,7 +88,7 @@ uploaded only after the v2 development below is complete.
 | WH-3 | **Every action is attributed to the signed-in person** (timeline, "qualified by", owner), replacing the single `.env` operator. |
 | WH-4 | `GET /api/auth/platform-config` answers `{"sso_enabled": true}` so the platform switches its gate on. |
 | WH-5 | Opened outside the platform, the CRM shows a sign-in form that checks the **platform** email + password (`WFH_AUTH_SERVICE_URL/users/login`). |
-| WH-6 | **Upload format:** `node.yaml` (key `crm-lead-management`, `entrypoint.port: 80`, no `path`) and a `docker-compose.yml` the platform accepts: user-facing service named `web`, every service built from a Dockerfile, container ports only, database publishes no port, named volume, healthchecks with `depends_on: service_healthy`, secrets via `env_file`, no folder mounts, no `networks`/`container_name`. |
+| WH-6 | **Upload format:** `node.yaml` (key `crm-lead-management`, `entrypoint.port: 80`, no `path`) and a `docker-compose.yml` the platform accepts: user-facing service named `web`, only the compose keys the platform keeps (`build`/`image`, `command`, `entrypoint`, `environment`/`env_file`, `ports`, `depends_on`, `healthcheck`, `restart`, named volumes), container ports only, database publishes no port, named volume, healthchecks with `depends_on: service_healthy`, secrets via `env_file`, no folder mounts, no `networks`/`container_name`. |
 | WH-7 | The browser calls the API by relative URL only (`/api/...`); nothing hard-codes a host or port. |
 | WH-8 | Errors and start-up steps are printed to stdout so the platform's Logs tab shows them; tokens are never logged. |
 | WH-9 | A packaging script produces the upload zip without `node_modules`, `.git`, `dist`, `.venv` or local databases (platform limits: 10,000 files, 500 MB). |
@@ -115,14 +115,26 @@ uploaded only after the v2 development below is complete.
 |---|---|---|
 | Authentication | None — anyone reaching the port can read, export or delete every lead. | WH-1 – WH-5. **Done in v2.** |
 | Authorisation | One operator. | Roles and lead visibility (WH-2). **Done in v2.** |
-| Intake security | One shared token; blank means open. | Per-source keys, rotation, rate limiting. |
+| Intake security | One shared token; blank means open. | Per-source keys, rotation, rate limiting. **Done in v2 (phase 2).** |
 | Transport | nginx on plain HTTP. | HTTPS (provided by WorkflowHub), security headers. **Headers done in v2.** |
-| Backups | Docker volume only. | Scheduled dumps and a tested restore. |
-| Observability | Plain logs, shallow `/health`. | Structured logs, error tracking, alerts. |
-| CI/CD | Tests run by hand. | Tests, type-check and image build on every push. |
-| Testing | 50 backend tests; no frontend, browser or load tests. | Browser tests of the main journeys; a load test at expected volume. |
-| Scale | Migrations at startup (unsafe with several replicas); intake and CSV import run inside the request; `LIKE` search. | Separate migration step, a job queue, full-text search. |
-| Personal data | Plain storage, no access log. | Audit log of views/exports, consent and erasure (see Privacy above). |
+| Backups | Docker volume only. | Scheduled dumps and a tested restore. **Done in v2 (phase 2)**: download and off-server copies are up to the admin. |
+| Observability | Plain logs, shallow `/health`. | Structured logs, error tracking, alerts. **Done in v2 (phase 2)**, except alerts: nothing notifies anyone yet, and problems show on the System page. |
+| CI/CD | Tests run by hand. | Tests, type-check and image build on every push. **CI done in v2 (phase 2)**; deployment is still a manual upload. |
+| Testing | 50 backend tests; no frontend, browser or load tests. | Browser tests of the main journeys; a load test at expected volume. **Browser tests done in v2 (phase 2)**; no load test yet. |
+| Scale | Migrations at startup (unsafe with several replicas); intake and CSV import run inside the request; `LIKE` search. | Separate migration step, a job queue, full-text search. **Migration lock and optional separate step done in v2 (phase 2)**; the job queue comes with the AI work (phase 3); full-text search is still open. |
+| Personal data | Plain storage, no access log. | Audit log of views/exports, consent and erasure (see Privacy above). **Done in v2 (phase 2)**; retention rules (auto-deleting old closed leads) are still open. |
+
+**Phase 2 decisions (2026-12-04)**
+
+| Topic | Decision |
+|---|---|
+| Intake keys | One key per sending system, created by an admin; only a SHA-256 is stored and the key is shown once. Rotation keeps the old key working for a chosen grace period (0–7 days). The `INTAKE_TOKEN` setting is still accepted, so existing senders keep working. A key that is sent must be valid, even in dev mode. |
+| Rate limits | Per intake key, and per account for failed password sign-ins, held in memory. They are not per IP address: behind WorkflowHub's gateway and nginx, the address the API sees cannot be trusted. |
+| Audit log | Records access (lead views, exports, personal-data downloads), destructive actions, admin changes, intake calls, sign-ins and refused admin-only attempts. It holds ids, counts and settings, never a person's details, so erasure leaves nothing behind in it. Kept 365 days by default. |
+| Erasure vs delete | **Erase** is for a person's request: it requires a reason, is audited, and by default blocks re-adding through one-way fingerprints of the email, phone and handle. **Delete** is for mistakes. An admin can lift a block. |
+| Backups | A sidecar service on the same Postgres image runs `pg_dump`. The app owner has no shell on WorkflowHub, so admins download, upload and restore from the System page. A restore first saves the current state, then replaces the whole schema in one transaction, and the API re-applies newer migrations. |
+| Logs | One line per event on stdout, `key=value` by default (`json` optional), with a request id on every line and response. Query strings are never logged. |
+| Health | `/health` is liveness. `/health/ready` checks the database and schema (503 if either fails), plus the sign-in service and backups (reported as "degraded"). |
 
 ### AI capabilities
 

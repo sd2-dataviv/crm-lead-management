@@ -1,6 +1,7 @@
 """Build the WorkflowHub upload: dist/crm-lead-management-workflowhub.zip
 
-    python scripts/package_workflowhub.py
+    python scripts/package_workflowhub.py            # build the zip
+    python scripts/package_workflowhub.py --check    # validate the manifests only (CI)
 
 The zip holds node.yaml and docker-compose.yml at its root, the backend and
 frontend sources, and a .env made from deploy/workflowhub.env. It leaves out
@@ -26,7 +27,7 @@ ENV_FILE = ROOT / "deploy" / "workflowhub.env"
 ENV_TEMPLATE = ROOT / "deploy" / "workflowhub.env.example"
 OUT = ROOT / "dist" / "crm-lead-management-workflowhub.zip"
 
-INCLUDE = ["node.yaml", "docker-compose.yml", "backend", "frontend"]
+INCLUDE = ["node.yaml", "docker-compose.yml", "backend", "frontend", "backup"]
 SKIP_DIRS = {
     ".venv", "venv", "node_modules", "dist", "__pycache__", ".pytest_cache", ".git",
     "tests", "scripts", ".vite", "coverage", "test-results", "playwright-report", "e2e",
@@ -54,9 +55,8 @@ def ensure_env() -> dict[str, str]:
     if not ENV_FILE.exists():
         text = ENV_TEMPLATE.read_text(encoding="utf-8")
         text = text.replace("POSTGRES_PASSWORD=\n", f"POSTGRES_PASSWORD={secrets.token_urlsafe(24)}\n")
-        text = text.replace("INTAKE_TOKEN=\n", f"INTAKE_TOKEN={secrets.token_urlsafe(32)}\n")
         ENV_FILE.write_text(text, encoding="utf-8")
-        print(f"Created {ENV_FILE.relative_to(ROOT)} with a generated database password and intake token.")
+        print(f"Created {ENV_FILE.relative_to(ROOT)} with a generated database password.")
     env = read_env(ENV_FILE)
     where = ENV_FILE.relative_to(ROOT)
     if env.get("AUTH_MODE") != "platform":
@@ -65,8 +65,8 @@ def ensure_env() -> dict[str, str]:
         fail(f"{where}: set CRM_ADMIN_EMAILS to the admin email(s), then run this again.")
     if env.get("POSTGRES_PASSWORD", "") in ("", "change-me"):
         fail(f"{where}: POSTGRES_PASSWORD is empty or the example value.")
-    if len(env.get("INTAKE_TOKEN", "")) < 16:
-        fail(f"{where}: INTAKE_TOKEN is missing or too short (16+ characters).")
+    if env.get("INTAKE_TOKEN") and len(env["INTAKE_TOKEN"]) < 16:
+        fail(f"{where}: INTAKE_TOKEN is too short (16+ characters); or leave it blank and use intake keys.")
     if "WFH_AUTH_SERVICE_URL" in env:
         fail(f"{where}: remove WFH_AUTH_SERVICE_URL — WorkflowHub injects it, and this would override it.")
     return env
@@ -111,10 +111,16 @@ def files() -> list[tuple[Path, str]]:
 
 def main() -> None:
     check_manifests()
-    ensure_env()
-    entries = files()
     if not (ROOT / "frontend" / "package-lock.json").exists():
         fail("frontend/package-lock.json is missing — npm ci needs it.")
+    for name in INCLUDE:
+        if not (ROOT / name).exists():
+            fail(f"{name} is missing.")
+    if "--check" in sys.argv[1:]:
+        print(f"Manifests OK: {len(files())} files would be packaged.")
+        return
+    ensure_env()
+    entries = files()
 
     OUT.parent.mkdir(exist_ok=True)
     total = 0

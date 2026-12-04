@@ -19,7 +19,8 @@ It is hosted on **WorkflowHub** as an application. People sign in with their Wor
 | Assign / reassign owners | — | ✓ |
 | Delete leads | — | ✓ |
 | CSV import and export | — | ✓ |
-| Change settings | — | ✓ |
+| Settings, intake keys, audit log, system health, backups | — | ✓ |
+| Download a person's data, erase a person | — | ✓ |
 
 - **Who is an admin:** anyone whose email is in `CRM_ADMIN_EMAILS`. Everyone else who signs in is a `user`.
 - **Leads from intake** arrive unassigned, so only admins see them until an admin assigns them.
@@ -31,6 +32,9 @@ It is hosted on **WorkflowHub** as an application. People sign in with their Wor
   automatically. Opened directly, they get a sign-in form that checks their WorkflowHub email and password.
 - `dev` is for local development only. There is no sign-in; every request acts as `BOOTSTRAP_EMAIL` with
   the role `DEV_ROLE`. The UI shows a banner, and the API logs a warning at startup.
+  - The banner's **Act as** box switches to another email, to see the app as a user. Its role comes from
+    `CRM_ADMIN_EMAILS`.
+  - This works through the `X-Dev-User` header, which the API ignores outside dev mode.
 
 ## Run it locally
 
@@ -100,9 +104,91 @@ See [.env.example](.env.example).
 | `ORG_NAME` | My Organisation | |
 | `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `DB_PORT` | crm, crm, *(required)*, 5434 | The Docker `db` service. |
 | `DATABASE_URL` | SQLite at `backend/crm.db` | Used outside Docker. Inside Docker the API is always pointed at the `db` service. |
-| `INTAKE_TOKEN` | *(blank)* | Required `X-Intake-Token` for the intake endpoint. Blank turns intake **off**, except in dev mode. |
-| `PROMOTE_THRESHOLD` | 55 | Intake items below this score are ignored unless labelled `lead`. |
+| `INTAKE_TOKEN` | *(blank)* | The older single intake secret, still accepted next to the per-source [intake keys](#intake-keys). |
+| `PROMOTE_THRESHOLD` | 55 | Default for intake items: below this score they are ignored unless labelled `lead`. Admins can override it in Settings. |
+| `INTAKE_RATE_PER_MINUTE` | 120 | Calls each intake key may make per minute (429 after that). |
+| `LOGIN_FAILURES_PER_15_MIN` | 10 | Failed password sign-ins per account before the form is paused. |
+| `LOG_FORMAT`, `LOG_LEVEL` | `text`, `INFO` | `text` is one `key=value` line per event; `json` is one JSON object per line. |
+| `RUN_MIGRATIONS` | `true` | `false` makes startup check the schema rather than migrate it; run `python -m app.cli migrate` first. |
+| `AUDIT_RETENTION_DAYS` | 365 | Audit events older than this are deleted daily. |
+| `BACKUP_INTERVAL_HOURS`, `BACKUP_KEEP` | 24, 14 | How often the backup service dumps the database, and how many dumps it keeps. |
+| `BACKUP_UPLOAD_MAX_MB` | 200 | Largest backup an admin can upload to restore. |
 | `VITE_CURRENCY` (frontend build) | ₹ | |
+
+## Running it in production
+
+Everything here is on the **admin pages** (Settings, Audit log, System), because on WorkflowHub the app's owner
+has no shell, only the Logs tab.
+
+### Intake keys
+
+Each system that pushes leads gets its own key: **Settings → Intake keys → New key**. The key is shown once; only
+a fingerprint of it is stored. The sender passes it as `X-Intake-Token`.
+
+- **Rotate** issues a new key. The old one keeps working for a grace period you choose (up to 7 days), so the
+  sender can switch over without losing leads.
+- **Revoke** stops a key at once. Revoking the last key never reopens intake.
+- Each key is limited to `INTAKE_RATE_PER_MINUTE` calls. Wrong keys are also slowed down across all callers.
+
+### Personal data (DPDP Act 2023, GDPR)
+
+- **Consent** is recorded on each lead ("not recorded", "granted" or "withdrawn"), with a note on how it was given.
+  Intake and manual entry can set it. A lead whose consent was withdrawn shows **Do not contact**.
+- **Right of access:** an admin downloads everything held about a person with **Personal data** in the lead
+  window, as a JSON file.
+- **Right to erasure:** **Erase…** deletes the lead and its whole timeline. The audit log records that it happened
+  and why, but nothing about the person. By default the person's email, phone and handle are added to a block
+  list as one-way fingerprints, so intake, imports and colleagues cannot add them back. An admin can check or
+  lift a block in Settings.
+- **Delete** remains for leads added by mistake.
+
+### Audit log
+
+**Audit log** records:
+
+- who viewed a lead, and who exported, imported, deleted or erased leads, downloaded someone's data or changed
+  consent;
+- every admin change (settings, intake keys, backups);
+- every intake call and every sign-in;
+- every refused admin-only attempt.
+
+It stores record numbers, never names or contact details. It can be filtered by kind, action, person and date,
+and is kept for `AUDIT_RETENTION_DAYS`.
+
+### Health and logs
+
+- `GET /health` is liveness. Docker's healthcheck uses it.
+- `GET /health/ready` checks the database, the schema version, the WorkflowHub sign-in service and backups. It
+  answers 503 only when the app cannot serve. **System** shows the same checks.
+- Every response carries an `X-Request-ID`. Each request writes one log line with that id, the user id, the
+  status and the time taken. Query strings are not logged, because they can hold search text.
+- An unexpected error returns *"Something went wrong… Reference: <id>"*. The same id is on the log line, and
+  the error appears under **System → Recent errors**.
+
+### Backups and restore
+
+The `backup` service runs `pg_dump` every `BACKUP_INTERVAL_HOURS` into the `crm-backups` volume and keeps the
+newest `BACKUP_KEEP`. Under **System → Backups**, an admin can:
+
+- **Back up now**.
+- **Download** a backup, to keep a copy off the server. Do this regularly: a backup on the same server does not
+  survive losing that server.
+- **Upload a backup** (a `.dump` downloaded earlier) and **Restore** it. Restoring needs `RESTORE` typed to
+  confirm. Then:
+  1. The service saves the current state as a `pre-restore-…` copy.
+  2. It replaces the whole database in one transaction; if anything fails, nothing changes.
+  3. The API re-applies any newer migrations within about 10 seconds, so restoring a backup from an older
+     version works.
+  4. The outcome is shown on the page and recorded in the audit log. The app may be briefly unavailable while
+     this runs.
+
+From a shell (local Docker):
+
+```bash
+docker compose exec backup backup.sh now
+docker compose exec backup backup.sh restore crm-20261204T020000Z.dump
+docker compose cp backup:/backups/crm-20261204T020000Z.dump .    # copy one out
+```
 
 ## Deploy to WorkflowHub
 
@@ -116,8 +202,8 @@ change) plus [docker-compose.yml](docker-compose.yml), with `web` as the user-fa
    ```
 
    The first run creates `deploy/workflowhub.env` from
-   [deploy/workflowhub.env.example](deploy/workflowhub.env.example), with a generated database password and
-   intake token. It then stops and asks you to fill in the settings. The file is gitignored.
+   [deploy/workflowhub.env.example](deploy/workflowhub.env.example), with a generated database password. It
+   then stops and asks you to fill in the settings. The file is gitignored.
 2. Put the admins' emails in `CRM_ADMIN_EMAILS` in that file. Do **not** set `WFH_AUTH_SERVICE_URL`; the
    platform supplies it.
 3. Run the script again. It checks `node.yaml`, the compose file and the settings, and refuses to build if
@@ -183,9 +269,29 @@ like the one above:
 ```bash
 cd backend && .venv/Scripts/python -m pytest -q      # SQLite, throwaway file
 cd frontend && npm run build
+cd frontend && npm run e2e                           # browser tests (see below)
 ```
 
-The tests stand in a fake WorkflowHub auth service, so they need no network.
+The backend tests use a fake WorkflowHub auth service, so they need no network.
+
+**Browser tests** (Playwright) start their own API, in dev mode on a fresh SQLite file, plus a Vite server. They
+then drive the main journeys:
+
+- adding and working a lead through the funnel;
+- what a user can and cannot see;
+- an intake key from creation to revocation;
+- erasure, consent and the pipeline drag-and-drop;
+- the System page.
+
+They need the backend virtualenv (`backend/.venv`) and a browser: run `npx playwright install chromium` once, or
+use one already installed with `PW_CHANNEL=msedge npm run e2e`.
+
+**CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on every push:
+
+- the backend tests on SQLite and on Postgres 16;
+- the frontend type-check and build;
+- the browser tests;
+- a build of every Docker image, and the WorkflowHub manifest check (`python scripts/package_workflowhub.py --check`).
 
 **End-to-end check with dummy data.** Loads about 60 realistic leads into the *running* app over HTTP:
 

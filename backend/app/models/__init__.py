@@ -1,4 +1,5 @@
 from app.models.lead import Lead, LeadActivity
+from app.models.ops import AuditEvent, IntakeKey, Suppression
 from app.models.org import Organization, User
 
-__all__ = ["Lead", "LeadActivity", "Organization", "User"]
+__all__ = ["AuditEvent", "IntakeKey", "Lead", "LeadActivity", "Organization", "Suppression", "User"]

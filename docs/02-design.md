@@ -28,8 +28,17 @@ backend/app/
   api/platform_auth.py   WorkflowHub sign-in: token check + cache, X-Wfh-User, /api/auth/* routes, require_admin
   api/v1/leads.py        list · summary · board · export · import · CRUD · status · activities
   api/v1/users.py        GET /users (admin) — people a lead can be assigned to
-  api/v1/intake.py       POST /intake/leads (X-Intake-Token)
+  api/v1/intake.py       POST /intake/leads (X-Intake-Token = an intake key; rate-limited)
+  api/v1/admin.py        settings · intake keys · erasure block list · audit log · system · backups
   services/identity.py        the organisation; create/update a user from the platform; role from CRM_ADMIN_EMAILS
+  services/audit.py           record / search / prune audit events (ids only, never personal data)
+  services/intake_keys.py     create · authenticate · rotate · revoke
+  services/privacy.py         consent, personal-data export, erasure, the hashed block list
+  services/backups.py         the API's side of the backup service (files in the shared volume)
+  services/health.py          readiness checks
+  core/logging_setup.py       key=value / JSON log lines, request id on each, recent-errors ring
+  core/ratelimit.py           in-memory sliding-window limiter
+  db/migrate.py               Alembic upgrade under a Postgres advisory lock
   services/leads_service.py   all business rules: funnel moves, timeline, duplicates, intake, reporting
   services/csv_io.py          CSV parse (header aliases, encodings) and export (formula neutralising)
   services/marketing_os_import.py   reads an ai-marketing-os DB read-only
@@ -37,10 +46,13 @@ backend/app/
   schemas/lead.py        request/response validation
   cli.py                 migrate · seed-demo · import-marketing-os
 frontend/src/
-  pages/Dashboard.tsx  Leads.tsx  Pipeline.tsx
+  pages/Dashboard.tsx  Leads.tsx  Pipeline.tsx  Settings.tsx  Audit.tsx  System.tsx (admin)
   components/LeadModal.tsx  AddLeadModal.tsx  ImportModal.tsx  SignIn.tsx  ui.tsx  Layout.tsx
   lib/platformAuth.ts  finds the platform token (gate script, #sso_token), password sign-in, sign-out
   lib/auth.tsx         session state: who is signed in, isAdmin
+frontend/e2e/                Playwright journeys (dev-mode API on a fresh SQLite file)
+backup/                      the backup service: postgres:16-alpine + backup.sh
+.github/workflows/ci.yml     tests (SQLite + Postgres), build, browser tests, image build
 node.yaml                    WorkflowHub manifest (application + agent-facing API)
 scripts/package_workflowhub.py   validates and builds the upload zip
 ```
@@ -68,6 +80,23 @@ re-sending that item is recognised.
 identity; `email` and `full_name` are refreshed from the platform on each sign-in. `role` is recomputed from
 `CRM_ADMIN_EMAILS` on every request, so it is a cache, not a source of truth. `is_active = false` locks a
 person out (403) without touching their leads. `last_seen_at` is written at most every five minutes.
+
+**`audit_events`** (v2 phase 2) — who (`actor_id` / `actor_label`) did what (`action`, e.g. `lead.export`)
+to which record (`target_type`, `target_id`), with a summary, a JSON `detail`, a best-effort IP and the request
+id. Ids, counts and settings only, never personal data. Indexed on (organisation, time) and action.
+
+**`intake_keys`** — per-source intake secrets: `name`, a display `prefix`, the SHA-256 `key_hash` (unique),
+`use_count` / `last_used_at`, and `expires_at` (set on rotation) / `revoked_at`.
+
+**`suppressions`** — the erasure block list: (`kind`, `digest`), where digest = SHA-256 of a normalised email,
+phone (last 10 digits) or `platform:handle`. Checked by intake, import and manual entry.
+
+**Lead consent** — `consent` (`unknown` / `granted` / `withdrawn`), `consent_note`, `consent_at`. Changes are
+timeline entries. **`organizations.promote_threshold`** — the admin's override of `PROMOTE_THRESHOLD`.
+
+Migration `0003` adds all of these. Existing leads get consent `unknown`. On SQLite, migrations run with foreign
+keys off. Batch mode rebuilds tables by dropping them, and with enforcement on that cascaded and deleted child
+rows (`test_migrations` guards this).
 
 **`organizations`** — one per deployment (WorkflowHub runs one copy of the app per organisation). Every query
 is still scoped by `org_id`.
@@ -119,8 +148,44 @@ Intake then also accepts requests without a token. Both are logged as warnings a
 | Container ports only; database unpublished | `ports: ["80"]` on `web` only. Host ports for local use live in `docker-compose.override.yml`, which the package leaves out. |
 | No folder mounts, no `networks`/`container_name` | Named volume `crm-pg`. The default network is used. |
 | Secrets through `env_file` | `.env` in the zip is built from `deploy/workflowhub.env`. The platform keeps it private and adds its `WFH_*` values. |
-| Healthchecks + `service_healthy` | Postgres `pg_isready`; the API waits for it. |
+| Healthchecks + `service_healthy` | Postgres `pg_isready`; the API and the backup service wait for it. The backup service's healthcheck is its heartbeat file. |
+| Only `build`/`image`, `command`, `entrypoint`, `environment`/`env_file`, `ports`, `depends_on`, `healthcheck`, `restart` and named volumes survive | That is all the compose file uses. `backup` is built from `backup/Dockerfile`, and it shares the named volume `crm-backups` with `api`. |
 | Answers within 30 s | The API migrates and serves in about 8 s from an empty database. nginx resolves `api` at request time, so it starts even before the API does. |
+
+## Production basics (v2 phase 2)
+
+**Requests.** A middleware gives each request an id (a valid incoming `X-Request-ID` is kept) and puts it, the
+client address and, once signed in, the user id into context variables. One log line is written per request, with
+path, status, duration, request id and user id. An unhandled exception is logged with its traceback, added to the
+in-memory recent-errors list for the System page, and answered with a 500 that quotes the request id. Audit
+events carry the same request id, so a support question ties together the log line, the audit event and the user.
+
+**Backups.**
+
+```
+ api ──writes requests/*──▶  crm-backups volume  ◀──pg_dump / restores── backup (postgres:16-alpine)
+     ◀─reads *.dump, status/*─┘                                              │
+                                                                             ▼
+                                                                            db
+```
+
+- The API cannot run `pg_dump` itself: it has no Postgres client, and the client must match the server version.
+  So the two services share a volume. The API drops request files there (`backup-now`, `restore.json`); the
+  loop in `backup.sh` picks them up within 15 s and writes results to `status/*.json`.
+- A restore runs in this order:
+  1. validate the archive (`pg_restore --list`);
+  2. take a `pre-restore-…` safety dump;
+  3. pipe `DROP SCHEMA public CASCADE; CREATE SCHEMA public;` and the archive's SQL into
+     `psql --single-transaction -v ON_ERROR_STOP=1`.
+- A plain `pg_restore --clean` was tried first. It failed on a backup from an older schema, because the newer
+  tables' foreign keys block the drops. Replacing the schema avoids that, and the single transaction means a
+  failure leaves the database untouched.
+- The API's maintenance thread (every 10 s) notices the new result, re-applies migrations, clears the token
+  cache and records `backup.restored` in the restored database's audit log.
+
+**Migrations.** `db/migrate.py` takes a Postgres advisory lock around `alembic upgrade`, so two API processes
+starting together queue rather than race. With `RUN_MIGRATIONS=false`, startup only checks that the schema is
+at head and refuses to start otherwise; `python -m app.cli migrate` then runs as a separate step.
 
 ## Key decisions
 
@@ -141,6 +206,10 @@ Intake then also accepts requests without a token. Both are logged as warnings a
 | **Owner is a user, not text** (v2) | Free text could not drive visibility, and "Riya" vs "riya r" split one person's pipeline. |
 | **The platform token is the session; failures are fail-closed** (v2) | The developer guide's pattern. No second session to expire or leak, and the CRM never sees a password it keeps. |
 | **Agents cannot change a lead's stage** (v2) | `node.yaml` exposes reading, adding and logging only. Stage changes stay a human decision. |
+| **Rate limits keyed on the credential, not the IP** (phase 2) | Behind the platform gateway and nginx, the client address is not trustworthy. Limiting per intake key and per sign-in account (plus a global cap on failures) cannot be dodged by forging `X-Forwarded-For`. |
+| **No personal data in the audit log** (phase 2) | The log must outlive erasure and be safe to show to admins. Lead ids are enough to answer "who exported what, and when". Searches are recorded as "search used", not the text. |
+| **Erasure blocks by hashed identifiers** (phase 2) | Without a block list, the next intake push re-creates the person. One-way digests stop that without keeping their details. |
+| **Backups through the app, not a shell** (phase 2) | WorkflowHub gives the owner a Logs tab, not a terminal. Download, upload and restore are admin actions, audited and confirmed. |
 
 ## API summary
 
@@ -157,6 +226,15 @@ Intake then also accepts requests without a token. Both are logged as warnings a
 | `POST /api/v1/leads/{id}/activities` | `{kind, body}`. |
 | `POST /api/v1/intake/leads` | `{items: [...]}`, up to 500 per call. |
 | `GET /api/v1/users` | **Admin.** People a lead can be assigned to. |
+| `GET /api/v1/leads/{id}/personal-data` | **Admin.** Everything held about the person, as a JSON download. |
+| `POST /api/v1/leads/{id}/erase` | **Admin.** `{reason, block_future}`: erase at the person's request. |
+| `GET` / `PATCH /api/v1/settings` | **Admin.** Organisation name, promotion threshold; read-only admins, version, retention. |
+| `GET` / `POST /api/v1/intake-keys`, `POST …/{id}/rotate`, `POST …/{id}/revoke` | **Admin.** Intake keys; the key itself only in the create/rotate response. |
+| `POST /api/v1/privacy/blocklist/check`, `…/lift` | **Admin.** Check or lift an erasure block by email, phone or handle. |
+| `GET /api/v1/audit`, `GET /api/v1/audit/actions` | **Admin.** Paged audit events; filters `action` (exact, or a prefix such as `lead`), `actor_id`, `target_type`, `target_id`, `since`, `until`. |
+| `GET /api/v1/system` | **Admin.** Readiness checks plus recent errors. |
+| `GET /api/v1/backups`, `POST …/run`, `GET …/download?name=`, `POST …/upload`, `POST …/restore` | **Admin.** Backups; restore needs `{"name", "confirm": "RESTORE"}`. |
+| `GET /health/ready` | Readiness: database, schema, sign-in service, backups; 503 when the app cannot serve. |
 | `GET /api/auth/platform-config` | `{sso_enabled, auth_mode}` — read by the platform's gateway. |
 | `POST /api/auth/platform-session` | Exchanges a platform token for the session details (user, role, organisation). |
 | `POST /api/auth/login` | `{email, password}` → checked by the platform; returns the same session details, with its token. |

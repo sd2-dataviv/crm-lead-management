@@ -30,3 +30,7 @@ ai-marketing-os.zip
 
 # WorkflowHub deployment secrets and the built upload
 deploy/workflowhub.env
+
+# Playwright output
+frontend/test-results/
+frontend/playwright-report/

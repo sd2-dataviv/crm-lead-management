@@ -6,6 +6,7 @@ from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -16,6 +17,7 @@ from app.models.lead import Lead
 from app.models.org import User
 from app.schemas.lead import (
     ActivityCreate,
+    EraseRequest,
     LeadCreate,
     LeadDetail,
     LeadOut,
@@ -23,7 +25,7 @@ from app.schemas.lead import (
     LeadUpdate,
     StatusRequest,
 )
-from app.services import csv_io, leads_service
+from app.services import audit, csv_io, leads_service, privacy
 from app.services.identity import label
 
 router = APIRouter(prefix="/leads", tags=["leads"])
@@ -100,6 +102,17 @@ class LeadFilters:
             )
         return query
 
+    def described(self) -> dict:
+        """The filters in use, for the audit log. Search text is left out: it
+        is often a person's name or email."""
+        out = {k: getattr(self, k) for k in ("status", "platform", "source", "owner_id", "min_score", "due")
+               if getattr(self, k) not in (None, "")}
+        if self.unassigned:
+            out["unassigned"] = True
+        if self.search:
+            out["search"] = True
+        return {k: str(v) for k, v in out.items()}
+
     def ordering(self):
         column = SORTABLE[self.sort]
         direction = column.asc() if self.order == "asc" else column.desc()
@@ -172,6 +185,9 @@ def export_leads(
 ):
     """Admin only. The filtered list as CSV — every matching row, not just the visible page."""
     leads = filters.apply(db, admin.organization_id, admin).order_by(*filters.ordering()).limit(MAX_EXPORT_ROWS).all()
+    audit.record(db, admin.organization_id, "lead.export", actor=admin, target_type="lead",
+                 summary=f"Exported {len(leads)} lead(s) as CSV",
+                 detail={"rows": len(leads), "filters": filters.described()})
     return Response(
         content=csv_io.export_csv(leads),
         media_type="text/csv; charset=utf-8",
@@ -203,6 +219,10 @@ def import_leads(
         )
     result = leads_service.import_rows(db, user.organization_id, rows, actor=user)
     result["ignored_columns"] = ignored
+    audit.record(db, user.organization_id, "lead.import", actor=user, target_type="lead",
+                 summary=f"Imported {result['created']} lead(s) from a CSV of {len(rows)} row(s)",
+                 detail={"rows": len(rows), "created": result["created"],
+                         "skipped_duplicates": result["skipped_duplicates"], "errors": result["error_count"]})
     return result
 
 
@@ -218,6 +238,13 @@ def create_lead(
     if payload.owner_id not in (None, user.id) and not user.is_admin:
         raise HTTPException(status_code=403, detail="Only a CRM admin can assign a lead to someone else.")
     _check_owner(db, payload.owner_id, user)
+    if privacy.is_suppressed(db, org_id, email=payload.email, phone=payload.phone,
+                             handle=payload.handle, platform=payload.platform):
+        raise HTTPException(
+            status_code=422,
+            detail="This person asked for their data to be erased, so they can't be added again. "
+            "A CRM admin can lift the block if they have since given consent.",
+        )
 
     if not allow_duplicate:
         duplicate = leads_service.find_duplicate(
@@ -248,7 +275,36 @@ def create_lead(
 
 @router.get("/{lead_id}", response_model=LeadDetail)
 def get_lead(lead_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    return _get(db, lead_id, user)
+    lead = _get(db, lead_id, user)
+    audit.record(db, user.organization_id, "lead.view", actor=user, target_type="lead", target_id=lead.id)
+    return lead
+
+
+@router.get("/{lead_id}/personal-data")
+def personal_data(lead_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    """Admin only. Everything held about this person, as a JSON download (right of access)."""
+    lead = _get(db, lead_id, admin)
+    audit.record(db, admin.organization_id, "lead.personal_data_export", actor=admin,
+                 target_type="lead", target_id=lead.id, summary=f"Downloaded the personal data of lead #{lead.id}")
+    return JSONResponse(
+        privacy.export(lead),
+        headers={"Content-Disposition": f'attachment; filename="lead-{lead.id}-personal-data.json"'},
+    )
+
+
+@router.post("/{lead_id}/erase")
+def erase_lead(lead_id: int, payload: EraseRequest, db: Session = Depends(get_db),
+               admin: User = Depends(require_admin)):
+    """Admin only. Erase a person at their request: the lead and its timeline are
+    deleted, the audit log keeps that it happened and why, and (by default) they
+    are blocked from being added back."""
+    lead = _get(db, lead_id, admin)
+    result = privacy.erase(db, lead, block=payload.block_future)
+    audit.record(db, admin.organization_id, "lead.erase", actor=admin, target_type="lead", target_id=lead_id,
+                 summary=f"Erased lead #{lead_id} at the person's request",
+                 detail={"reason": payload.reason, "blocked": payload.block_future, **result}, commit=False)
+    db.commit()
+    return {"erased": True, **result}
 
 
 @router.patch("/{lead_id}", response_model=LeadDetail)
@@ -260,10 +316,24 @@ def update_lead(
 ):
     lead = _get(db, lead_id, user)
     changes = payload.model_dump(exclude_unset=True)
-    if "owner_id" in changes and changes["owner_id"] != lead.owner_id:
+    reassigned = "owner_id" in changes and changes["owner_id"] != lead.owner_id
+    if reassigned:
         if not user.is_admin:
             raise HTTPException(status_code=403, detail="Only a CRM admin can assign or reassign a lead.")
         _check_owner(db, changes["owner_id"], user)
+    consent = changes.pop("consent", None)
+    consent_note = changes.pop("consent_note", None)
+    if consent is not None or consent_note is not None:
+        if privacy.set_consent(db, lead, consent or lead.consent,
+                               lead.consent_note if consent_note is None else consent_note,
+                               actor_label=label(user)):
+            audit.record(db, user.organization_id, "lead.consent", actor=user, target_type="lead",
+                         target_id=lead.id, summary=f"Consent on lead #{lead.id} set to {lead.consent}",
+                         detail={"consent": lead.consent}, commit=False)
+    if reassigned:
+        audit.record(db, user.organization_id, "lead.assign", actor=user, target_type="lead", target_id=lead.id,
+                     summary=f"Assigned lead #{lead.id}",
+                     detail={"from": lead.owner_id, "to": changes["owner_id"]}, commit=False)
     return leads_service.update_lead(db, lead, changes, actor_label=label(user))
 
 
@@ -298,6 +368,12 @@ def log_activity(
 
 @router.delete("/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_lead(lead_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
-    """Admin only. Users close a lead as lost or disqualified instead."""
-    db.delete(_get(db, lead_id, admin))
+    """Admin only. Users close a lead as lost or disqualified instead.
+
+    For a person's request to be forgotten, use /erase: it records why and can
+    block them from being added back."""
+    lead = _get(db, lead_id, admin)
+    db.delete(lead)
+    audit.record(db, admin.organization_id, "lead.delete", actor=admin, target_type="lead", target_id=lead_id,
+                 summary=f"Deleted lead #{lead_id}", detail={"status": lead.status}, commit=False)
     db.commit()

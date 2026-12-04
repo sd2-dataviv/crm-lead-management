@@ -1,6 +1,56 @@
 # Changelog
 
-## 2.0.0 — unreleased (WorkflowHub release, phase 1)
+## 2.0.0 — unreleased (WorkflowHub release)
+
+### Phase 2: production basics
+
+**Intake**
+- Per-source **intake keys**, created by admins in Settings: shown once, stored hashed, rotated with a grace
+  period, revocable.
+- The `INTAKE_TOKEN` setting is still accepted, so existing senders keep working.
+- Rate limits per key, and for failed password sign-ins per account.
+
+**Personal data (DPDP Act 2023, GDPR)**
+- **Consent** on each lead, with a "Do not contact" warning when withdrawn.
+- Admins can download a person's data as JSON.
+- **Erase** (for a person's request) records the reason and by default blocks re-adding through one-way
+  fingerprints. Admins can check or lift a block.
+
+**Audit log**
+- Records lead views, exports, imports, deletions, erasures, data downloads, consent and assignment changes,
+  intake calls, sign-ins, refused admin-only attempts, and all settings, key and backup actions.
+- Never stores personal data. Filterable, and kept 365 days by default.
+
+**Admin pages:** Settings, Audit log and System (health checks, recent errors, backups).
+
+**Backups**
+- A new `backup` service runs a scheduled `pg_dump`.
+- Admins can back up now, download, upload and restore from the System page.
+- A restore saves the current state first and runs in one transaction, and the API re-applies newer migrations
+  afterwards.
+
+**Operations**
+- One `key=value` (or JSON) log line per request, with a request id that is also returned to the caller.
+- Unexpected errors answer with a reference.
+- `/health/ready` checks the database, schema, sign-in service and backups.
+- Migrations run under a Postgres advisory lock, with `RUN_MIGRATIONS=false` for a separate migration step.
+
+**Testing and CI**
+- Playwright browser tests of seven main journeys.
+- GitHub Actions runs:
+  - the backend tests on SQLite and Postgres;
+  - the frontend build;
+  - the browser tests;
+  - the Docker image build and the WorkflowHub manifest check.
+
+**Dev mode:** an "Act as" switch to see the app as another person.
+
+**Fixed**
+- Migrations on SQLite could delete timeline rows when rebuilding a table (foreign keys cascaded). Postgres was
+  not affected.
+- nginx now proxies `/health/ready`, and allows large backup uploads.
+
+### Phase 1: sign-in and roles
 
 **Sign-in and roles**
 - Sign-in comes from WorkflowHub. Opened from the platform, people are signed in automatically; opened

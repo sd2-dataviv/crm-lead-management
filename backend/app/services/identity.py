@@ -84,19 +84,26 @@ def _touch(db: Session, user: User) -> User:
     return user
 
 
-def dev_user(db: Session) -> User:
-    """Dev mode: the configured operator, created if missing. Commits."""
-    email = (settings.BOOTSTRAP_EMAIL or "").strip().lower() or DEFAULT_EMAIL
+def dev_user(db: Session, act_as: str | None = None) -> User:
+    """Dev mode: the configured operator, created if missing. Commits.
+
+    `act_as` (the X-Dev-User header) switches to another person by email, with
+    the role CRM_ADMIN_EMAILS gives them — how browser tests and local testing
+    see the app as a user. Dev mode has no sign-in at all, so this opens nothing
+    that was not already open; in platform mode the header is ignored.
+    """
+    bootstrap = (settings.BOOTSTRAP_EMAIL or "").strip().lower() or DEFAULT_EMAIL
+    email = (act_as or "").strip().lower()[:320] or bootstrap
     user = db.query(User).filter(User.email == email).first()
     if user is None:
+        name = settings.BOOTSTRAP_NAME.strip() if email == bootstrap else ""
         user = User(
             organization_id=organization(db).id,
             email=email,
-            full_name=settings.BOOTSTRAP_NAME.strip()
-            or email.split("@")[0].replace(".", " ").title(),
+            full_name=name or email.split("@")[0].replace(".", " ").replace("_", " ").title(),
         )
         db.add(user)
-    user.role = settings.DEV_ROLE
+    user.role = settings.DEV_ROLE if email == bootstrap else role_for(email)
     return _touch(db, user)
 
 

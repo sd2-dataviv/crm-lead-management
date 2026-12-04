@@ -1,0 +1,150 @@
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+
+const ADMIN = 'admin@e2e.test'
+const USER = 'rep@e2e.test'
+const API = 'http://127.0.0.1:8199/api/v1'
+
+/** Every browser request goes out as this person (dev mode only). */
+async function actAs(page: Page, email: string) {
+  await page.addInitScript((who) => localStorage.setItem('crm_dev_user', who), email)
+}
+
+const unique = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+
+async function createLead(request: APIRequestContext, as: string, fields: Record<string, unknown>) {
+  const res = await request.post(`${API}/leads`, { data: fields, headers: { 'X-Dev-User': as } })
+  expect(res.status(), await res.text()).toBe(201)
+  return res.json()
+}
+
+test('an admin adds a lead and works it through the funnel', async ({ page }) => {
+  await actAs(page, ADMIN)
+  const name = `Asha ${unique()}`
+  await page.goto('/leads')
+  await page.getByRole('button', { name: 'Add lead' }).first().click()
+  await page.locator('#n_name').fill(name)
+  await page.locator('#n_email').fill(`${unique()}@example.com`)
+  await page.locator('#n_interest').fill('Corporate training')
+  await page.getByRole('dialog').getByRole('button', { name: 'Add lead' }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  await page.getByText(name).click()
+  const dialog = page.getByRole('dialog', { name })
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Qualify' }).click()
+  await expect(dialog.getByText('Qualified by E2E Admin')).toBeVisible()
+
+  await dialog.getByRole('button', { name: 'Call' }).click()
+  await dialog.getByLabel('Activity details').fill('Discussed batch dates')
+  await dialog.getByRole('button', { name: 'Add to timeline' }).click()
+  await expect(dialog.getByText('Discussed batch dates')).toBeVisible()
+
+  await dialog.getByRole('button', { name: 'Mark contacted' }).click()
+  await dialog.getByRole('button', { name: 'Mark lost' }).click()
+  await dialog.locator('#l_reason').fill('Chose a competitor')
+  await dialog.getByRole('button', { name: 'Confirm' }).click()
+  await expect(dialog.getByText('Lost because:')).toBeVisible()
+})
+
+test('a user sees only their own leads and no admin controls', async ({ page, request }) => {
+  const theirs = await createLead(request, USER, { name: `Mine ${unique()}` })
+  const other = await createLead(request, ADMIN, { name: `Not yours ${unique()}` })
+
+  await actAs(page, USER)
+  await page.goto('/leads')
+  await expect(page.getByText(theirs.name)).toBeVisible()
+  await expect(page.getByText(other.name)).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Export' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Import' })).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Settings' })).toHaveCount(0)
+
+  await page.getByText(theirs.name).click()
+  const dialog = page.getByRole('dialog', { name: theirs.name })
+  await expect(dialog.locator('#l_owner')).toHaveCount(0)  // read-only for users
+  await expect(dialog.getByRole('button', { name: 'Delete' })).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: /Erase/ })).toHaveCount(0)
+
+  await page.goto('/settings')
+  await expect(page).toHaveURL(/\/$/)  // admin pages send users home
+})
+
+test('an intake key pushes leads until it is revoked', async ({ page, request }) => {
+  await actAs(page, ADMIN)
+  await page.goto('/settings')
+  const source = `web form ${unique()}`
+  await page.getByLabel('New key name').fill(source)
+  await page.getByRole('button', { name: 'New key' }).click()
+  const key = await page.getByTestId('new-intake-key').inputValue()
+  expect(key).toMatch(/^crmik_/)
+  await page.getByRole('button', { name: 'I have saved it' }).click()
+
+  const ref = `e2e:${unique()}`
+  const push = () => request.post(`${API}/intake/leads`, {
+    headers: { 'X-Intake-Token': key },
+    data: { items: [{ external_ref: ref, name: `Intake ${ref}`, kind: 'web_form', score: 90, category: 'lead' }] },
+  })
+  const first = await push()
+  expect(first.status()).toBe(200)
+  expect((await first.json()).created).toBe(1)
+
+  await page.goto('/leads')
+  await expect(page.getByText(`Intake ${ref}`)).toBeVisible()
+
+  await page.goto('/settings')
+  page.once('dialog', (d) => d.accept())
+  await page.getByRole('row', { name: new RegExp(source) }).getByRole('button', { name: 'Revoke' }).click()
+  await expect(page.getByRole('row', { name: new RegExp(source) }).getByText('revoked')).toBeVisible()
+  expect((await push()).status()).toBe(401)
+})
+
+test('erasing a lead removes it and keeps them from being added back', async ({ page, request }) => {
+  const email = `${unique()}@example.com`
+  const lead = await createLead(request, ADMIN, { name: `Erase me ${unique()}`, email })
+
+  await actAs(page, ADMIN)
+  await page.goto(`/leads?lead=${lead.id}`)
+  const dialog = page.getByRole('dialog', { name: lead.name })
+  await dialog.getByRole('button', { name: /Erase/ }).click()
+  const confirm = page.getByRole('dialog', { name: `Erase ${lead.name}?` })
+  await confirm.locator('#e_reason').fill('Asked by email')
+  await confirm.getByRole('button', { name: 'Erase' }).click()
+  await expect(page.getByText(`${lead.name}'s data was erased.`)).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  const again = await request.post(`${API}/leads`, { data: { name: 'Again', email }, headers: { 'X-Dev-User': ADMIN } })
+  expect(again.status()).toBe(422)
+
+  await page.goto('/audit')
+  await expect(page.getByText(`Erased lead #${lead.id} at the person's request`)).toBeVisible()
+  await expect(page.getByText('Reason: Asked by email')).toBeVisible()
+})
+
+test('consent withdrawn shows a do-not-contact warning', async ({ page, request }) => {
+  const lead = await createLead(request, ADMIN, { name: `Consent ${unique()}` })
+  await actAs(page, ADMIN)
+  await page.goto(`/leads?lead=${lead.id}`)
+  const dialog = page.getByRole('dialog', { name: lead.name })
+  await dialog.locator('#l_consent').selectOption('withdrawn')
+  await dialog.locator('#l_consent_note').fill('Asked us to stop calling')
+  await dialog.getByRole('button', { name: 'Save changes' }).click()
+  await expect(dialog.getByText('Do not contact.')).toBeVisible()
+  await expect(dialog.getByText('Consent withdrawn. Asked us to stop calling')).toBeVisible()
+})
+
+test('dragging a card on the pipeline moves the lead', async ({ page, request }) => {
+  const lead = await createLead(request, ADMIN, { name: `Drag ${unique()}` })
+  await actAs(page, ADMIN)
+  await page.goto('/pipeline')
+  const card = page.getByRole('button', { name: new RegExp(lead.name) })
+  await card.dragTo(page.getByRole('region', { name: 'Qualified', exact: true }))
+  await expect(page.getByText(`${lead.name} moved to Qualified.`)).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Qualified', exact: true }).getByText(lead.name)).toBeVisible()
+})
+
+test('the system page reports health', async ({ page }) => {
+  await actAs(page, ADMIN)
+  await page.goto('/system')
+  await expect(page.getByRole('heading', { name: /Health:/ })).toBeVisible()
+  await expect(page.getByText('Database schema')).toBeVisible()
+  await expect(page.getByText('Not checked: Backups run in the Docker stack')).toBeVisible()
+})

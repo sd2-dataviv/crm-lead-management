@@ -38,6 +38,7 @@ Platform = Annotated[
 ]
 Score = Annotated[float, Field(ge=0, le=100)]
 Money = Annotated[float, Field(ge=0, le=1e12)]
+Consent = Literal["unknown", "granted", "withdrawn"]
 
 
 class LeadFields(BaseModel):
@@ -56,6 +57,9 @@ class LeadFields(BaseModel):
     next_action: Line = ""
     next_action_due: date | None = None
     value_estimate: Money | None = None
+    #: Consent to hold their data / contact them, and how it was given.
+    consent: Consent = "unknown"
+    consent_note: Line = ""
 
 
 class LeadCreate(LeadFields):
@@ -82,6 +86,8 @@ class LeadUpdate(BaseModel):
     next_action_due: date | None = None
     value_estimate: Money | None = None
     score: Score | None = None
+    consent: Consent | None = None
+    consent_note: Line | None = None
 
 
 class StatusRequest(BaseModel):
@@ -128,6 +134,8 @@ class LeadOut(LeadFields):
     lost_reason: str = ""
     converted_at: datetime | None = None
     last_contacted_at: datetime | None = None
+    consent: str = "unknown"
+    consent_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -164,7 +172,19 @@ class IntakeItem(BaseModel):
     category: _text(32) = ""
     analysis: dict[str, Any] = {}
     received_at: datetime | None = None
+    #: e.g. "granted" when the web form had a consent tick box.
+    consent: Consent = "unknown"
+    consent_note: Line = ""
 
 
 class IntakeRequest(BaseModel):
     items: list[IntakeItem] = Field(min_length=1, max_length=500)
+
+
+class EraseRequest(BaseModel):
+    """Erase a lead at the person's request."""
+
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=300)]
+    #: Keep the person's email / phone / handle (as digests) on the block list
+    #: so they are not added back by intake, import or hand.
+    block_future: bool = True

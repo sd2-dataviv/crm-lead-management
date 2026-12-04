@@ -38,6 +38,10 @@ def test_v1_owner_names_become_users_or_notes(tmp_path):
         ("Unknown", "Priya", "Call back"),
         ("Nobody", "", ""),
     ])
+    # Timeline rows hang off leads with ON DELETE CASCADE: SQLite's table
+    # rebuilds must not take them with it.
+    con.execute("INSERT INTO lead_activities (organization_id, lead_id, kind, body, actor_label, meta, occurred_at) "
+                "SELECT 1, id, 'note', 'kept', 'Aman Kumar', '{}', '2026-01-01' FROM leads")
     con.commit()
     con.close()
 
@@ -46,7 +50,12 @@ def test_v1_owner_names_become_users_or_notes(tmp_path):
     rows = {name: (owner_id, notes) for name, owner_id, notes in
             con.execute("SELECT name, owner_id, notes FROM leads")}
     role = con.execute("SELECT role FROM users WHERE id = 1").fetchone()[0]
+    activities = con.execute("SELECT COUNT(*) FROM lead_activities").fetchone()[0]
+    consent = {row[0] for row in con.execute("SELECT consent FROM leads")}
     con.close()
+
+    assert activities == 4, "timeline rows were lost in a table rebuild"
+    assert consent == {"unknown"}  # 0003: existing leads have no recorded consent
 
     assert rows["By name"] == (1, "") and rows["By email"] == (1, "")
     assert rows["Unknown"] == (None, "Call back | Owner before v2: Priya")
@@ -57,5 +66,7 @@ def test_v1_owner_names_become_users_or_notes(tmp_path):
     alembic(db, "downgrade", "0001")
     con = sqlite3.connect(db)
     owners = dict(con.execute("SELECT name, owner FROM leads"))
+    activities = con.execute("SELECT COUNT(*) FROM lead_activities").fetchone()[0]
     con.close()
+    assert activities == 4
     assert owners["By name"] == "Aman Kumar" and owners["Nobody"] == ""

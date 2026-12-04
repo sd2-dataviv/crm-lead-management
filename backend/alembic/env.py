@@ -27,6 +27,14 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     with engine.connect() as connection:
+        if IS_SQLITE:
+            # Batch mode rebuilds a table by dropping and re-creating it. With
+            # foreign keys enforced (the app turns them on for every
+            # connection), dropping `organizations` or `leads` would cascade and
+            # delete every child row. The pragma only works outside a
+            # transaction, so set it before Alembic opens one.
+            connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            connection.commit()
         context.configure(
             connection=connection,
             target_metadata=target_metadata,
@@ -35,6 +43,9 @@ def run_migrations_online() -> None:
         )
         with context.begin_transaction():
             context.run_migrations()
+        if IS_SQLITE:
+            connection.exec_driver_sql("PRAGMA foreign_keys=ON")
+            connection.commit()
 
 
 if context.is_offline_mode():

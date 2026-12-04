@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, IdMixin, TimestampMixin
@@ -14,6 +14,8 @@ class Organization(Base, IdMixin, TimestampMixin):
 
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     slug: Mapped[str] = mapped_column(String(100), nullable=False, unique=True, index=True)
+    #: Admin override of PROMOTE_THRESHOLD; NULL means "use the setting".
+    promote_threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
 class User(Base, IdMixin, TimestampMixin):

@@ -249,4 +249,7 @@ def test_intake_fails_closed_without_a_configured_token(client, monkeypatch):
     monkeypatch.setattr(settings, "INTAKE_TOKEN", "")
     assert client.post(INTAKE, json=item).status_code == 401
     monkeypatch.setattr(settings, "AUTH_MODE", "dev")
-    assert client.post(INTAKE, json=item).status_code == 200
+    # Dev mode with nothing configured: a call without a key gets through...
+    assert client.post(INTAKE, json=item, headers={"X-Intake-Token": ""}).status_code == 200
+    # ...but a key that is sent must still be a real one.
+    assert client.post(INTAKE, json=item).status_code == 401

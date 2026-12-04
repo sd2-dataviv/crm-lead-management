@@ -34,6 +34,24 @@ services:
       # Inside the stack the database is the `db` service. This wins over any
       # DATABASE_URL in .env, which describes the database from outside Docker.
       DB_HOST: db
+      BACKUP_DIR: /backups
+    volumes:
+      # Shared with `backup`: the API lists, serves and uploads dumps and asks
+      # for backups/restores here (the app owner has no shell on WorkflowHub).
+      - crm-backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  backup:
+    build: ./backup
+    # POSTGRES_* and BACKUP_INTERVAL_HOURS / BACKUP_KEEP
+    env_file: .env
+    environment:
+      PGHOST: db
+    volumes:
+      - crm-backups:/backups
     depends_on:
       db:
         condition: service_healthy
@@ -56,3 +74,4 @@ services:
 
 volumes:
   crm-pg:
+  crm-backups:

@@ -76,6 +76,12 @@ class Lead(Base, IdMixin, TimestampMixin):
     value_estimate: Mapped[float | None] = mapped_column(Float, nullable=True)
     ai_analysis: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
 
+    #: Consent to be contacted / to hold their data (DPDP Act 2023, GDPR):
+    #: "unknown", "granted" or "withdrawn". `consent_note` says how it was given.
+    consent: Mapped[str] = mapped_column(String(16), default="unknown", nullable=False)
+    consent_note: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    consent_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
     owner: Mapped[User | None] = relationship(foreign_keys=[owner_id], lazy="selectin")
 
     @property

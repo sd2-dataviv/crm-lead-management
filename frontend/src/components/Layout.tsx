@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
-import { AlertTriangle, Columns3, LayoutDashboard, LogOut, Menu, Moon, ShieldCheck, Sun, Target, Users, X } from 'lucide-react'
+import {
+  Activity, AlertTriangle, Columns3, LayoutDashboard, LogOut, Menu, Moon, ScrollText, Settings, ShieldCheck, Sun,
+  Target, Users, X,
+} from 'lucide-react'
+import { DEV_USER_KEY, devUser } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { useTheme } from '../lib/theme'
 
@@ -9,6 +13,54 @@ const NAV = [
   { to: '/leads', label: 'Leads', icon: Users },
   { to: '/pipeline', label: 'Pipeline', icon: Columns3 },
 ]
+const ADMIN_NAV = [
+  { to: '/settings', label: 'Settings', icon: Settings },
+  { to: '/audit', label: 'Audit log', icon: ScrollText },
+  { to: '/system', label: 'System', icon: Activity },
+]
+
+function NavItem({ to, label, icon: Icon, end }: { to: string; label: string; icon: any; end?: boolean }) {
+  return (
+    <NavLink
+      to={to}
+      end={end}
+      className={({ isActive }) =>
+        `group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-all duration-200 ${
+          isActive
+            ? 'bg-gradient-to-r from-brand-500 to-brand-600 font-medium text-white shadow-glow'
+            : 'hover:bg-ink-100 hover:text-ink-900'
+        }`
+      }
+    >
+      <Icon className="h-4 w-4 shrink-0" />
+      {label}
+    </NavLink>
+  )
+}
+
+/** Dev mode only: switch who the app acts as, to see it as a user. */
+function ActAs({ name }: { name?: string }) {
+  const [value, setValue] = useState(devUser())
+  const apply = (email: string) => {
+    try {
+      if (email.trim()) localStorage.setItem(DEV_USER_KEY, email.trim())
+      else localStorage.removeItem(DEV_USER_KEY)
+    } catch { /* storage blocked: nothing to switch */ }
+    window.location.reload()
+  }
+  return (
+    <div role="status" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-ink-600">
+      <span>Development mode — no sign-in. Every action is recorded as {name}.</span>
+      <span className="flex items-center gap-1.5">
+        Act as
+        <input className="input h-7 w-52 py-0 text-xs" placeholder="someone@example.com" aria-label="Act as (email)"
+          value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && apply(value)} />
+        <button className="btn-ghost btn-sm h-7" onClick={() => apply(value)}>Switch</button>
+        {devUser() && <button className="btn-ghost btn-sm h-7" onClick={() => apply('')}>Back to default</button>}
+      </span>
+    </div>
+  )
+}
 
 export default function Layout() {
   const { user, org, session, isAdmin, logout } = useAuth()
@@ -31,23 +83,13 @@ export default function Layout() {
       </div>
 
       <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 pb-4" aria-label="Main">
-        {NAV.map(({ to, label, icon: Icon, end }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end={end}
-            className={({ isActive }) =>
-              `group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-all duration-200 ${
-                isActive
-                  ? 'bg-gradient-to-r from-brand-500 to-brand-600 font-medium text-white shadow-glow'
-                  : 'hover:bg-ink-100 hover:text-ink-900'
-              }`
-            }
-          >
-            <Icon className="h-4 w-4 shrink-0" />
-            {label}
-          </NavLink>
-        ))}
+        {NAV.map((item) => <NavItem key={item.to} {...item} />)}
+        {isAdmin && (
+          <>
+            <p className="px-3 pb-1 pt-5 text-caption font-medium uppercase tracking-wide text-ink-400">Admin</p>
+            {ADMIN_NAV.map((item) => <NavItem key={item.to} {...item} />)}
+          </>
+        )}
       </nav>
 
       <div className="px-3 pb-2">
@@ -112,11 +154,7 @@ export default function Layout() {
                 </span>
               </div>
             )}
-            {session?.auth_mode === 'dev' && (
-              <div role="status" className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-ink-600">
-                Development mode — no sign-in. Every action is recorded as {user?.full_name}.
-              </div>
-            )}
+            {session?.auth_mode === 'dev' && <ActAs name={user?.full_name} />}
             <Outlet />
           </div>
         </main>

@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     )
 
     APP_NAME: str = "CRM Lead Management"
+    APP_VERSION: str = "2.0.0"
     API_V1_PREFIX: str = "/api/v1"
 
     DATABASE_URL: str = ""
@@ -50,11 +51,32 @@ class Settings(BaseSettings):
     DEV_ROLE: Literal["admin", "user"] = "admin"
     ORG_NAME: str = "My Organisation"
 
-    #: Shared secret for the intake endpoint. Blank disables the check.
+    #: Legacy single intake secret. Still accepted alongside the per-source
+    #: keys admins create in Settings; blank means "keys only".
     INTAKE_TOKEN: str = ""
-    #: Intent score at or above which an intake item becomes a lead even when
-    #: triage did not label it one.
+    #: Default intent score at or above which an intake item becomes a lead even
+    #: when triage did not label it one. Admins can override it in Settings.
     PROMOTE_THRESHOLD: float = 55.0
+    #: Intake calls allowed per key per minute (each call carries up to 500 items).
+    INTAKE_RATE_PER_MINUTE: int = 120
+    #: Failed password sign-ins allowed per email address in 15 minutes.
+    LOGIN_FAILURES_PER_15_MIN: int = 10
+
+    #: "text" (one key=value line per event — readable in WorkflowHub's Logs
+    #: tab) or "json" (one JSON object per line, for a log pipeline).
+    LOG_FORMAT: Literal["text", "json"] = "text"
+    LOG_LEVEL: str = "INFO"
+    #: Apply pending migrations at startup (under a lock). Set false to run
+    #: `python -m app.cli migrate` as a separate step instead.
+    RUN_MIGRATIONS: bool = True
+    #: Audit events older than this are deleted (daily).
+    AUDIT_RETENTION_DAYS: int = 365
+
+    #: Shared with the `backup` service through the crm-backups volume.
+    BACKUP_DIR: str = "/backups"
+    BACKUP_INTERVAL_HOURS: float = 24
+    BACKUP_KEEP: int = 14
+    BACKUP_UPLOAD_MAX_MB: int = 200
 
     @property
     def database_url(self) -> str:

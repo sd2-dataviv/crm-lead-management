@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import {
-  ArrowRightLeft, BadgeCheck, Ban, CalendarClock, Mail, MessageSquare, Pencil, Phone,
+  ArrowRightLeft, BadgeCheck, Ban, CalendarClock, Eraser, FileDown, Mail, MessageSquare, Pencil, Phone,
   Plus, RotateCcw, StickyNote, Trash2, Users, XCircle,
 } from 'lucide-react'
-import { api, type Activity, type LeadDetail, type LeadStatus } from '../lib/api'
+import { api, type Activity, type Consent, type LeadDetail, type LeadStatus } from '../lib/api'
 import { useApi } from '../lib/useApi'
 import { useAuth } from '../lib/auth'
 import { usePeople } from '../lib/people'
@@ -32,13 +32,21 @@ const NEXT: Partial<Record<LeadStatus, { to: LeadStatus; label: string }>> = {
 type Fields = {
   name: string; email: string; phone: string; company: string; location: string; owner_id: string
   next_action: string; next_action_due: string; value_estimate: string; score: string; notes: string
+  consent: Consent; consent_note: string
 }
 
 const toFields = (l: LeadDetail): Fields => ({
   name: l.name, email: l.email, phone: l.phone, company: l.company, location: l.location,
   owner_id: l.owner_id?.toString() ?? '', next_action: l.next_action, next_action_due: l.next_action_due ?? '',
   value_estimate: l.value_estimate?.toString() ?? '', score: String(Math.round(l.score)), notes: l.notes,
+  consent: l.consent, consent_note: l.consent_note,
 })
+
+const CONSENT_OPTIONS: { key: Consent; label: string }[] = [
+  { key: 'unknown', label: 'Not recorded' },
+  { key: 'granted', label: 'Granted' },
+  { key: 'withdrawn', label: 'Withdrawn: do not contact' },
+]
 
 export default function LeadModal({
   leadId, onClose, onChanged,
@@ -53,6 +61,7 @@ export default function LeadModal({
   const [reason, setReason] = useState('')
   const [logKind, setLogKind] = useState('note')
   const [logBody, setLogBody] = useState('')
+  const [erasing, setErasing] = useState(false)
 
   // Seed the form once (callers remount per lead via `key`); later server
   // responses must not clobber whatever the user is halfway through typing.
@@ -116,6 +125,17 @@ export default function LeadModal({
     }
   }
 
+  async function downloadData() {
+    setBusy('data')
+    try {
+      await api.download(`/leads/${leadId}/personal-data`, `lead-${leadId}-personal-data.json`)
+    } catch (e) {
+      toast.push('error', (e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const tryClose = () => {
     if (dirty && !window.confirm('Discard your unsaved changes?')) return
     onClose()
@@ -139,9 +159,19 @@ export default function LeadModal({
       footer={lead && fields && (
         <>
           {isAdmin ? (
-            <button onClick={remove} disabled={!!busy} className="btn-danger mr-auto">
-              {busy === 'delete' ? <Spinner /> : <Trash2 className="h-4 w-4" />} Delete
-            </button>
+            <div className="mr-auto flex flex-wrap gap-2">
+              <button onClick={remove} disabled={!!busy} className="btn-danger" title="Remove a lead added by mistake">
+                {busy === 'delete' ? <Spinner /> : <Trash2 className="h-4 w-4" />} Delete
+              </button>
+              <button onClick={() => setErasing(true)} disabled={!!busy} className="btn-ghost"
+                title="The person asked for their data to be erased">
+                <Eraser className="h-4 w-4" /> Erase…
+              </button>
+              <button onClick={downloadData} disabled={!!busy} className="btn-ghost"
+                title="Everything held about this person, as a file (their right of access)">
+                {busy === 'data' ? <Spinner /> : <FileDown className="h-4 w-4" />} Personal data
+              </button>
+            </div>
           ) : <span className="mr-auto" />}
           <button onClick={save} disabled={!!busy || !dirty || !fields.name.trim()} className={dirty ? 'btn-primary' : 'btn-ghost'}>
             {busy === 'save' ? <Spinner /> : null} {dirty ? 'Save changes' : 'Saved'}
@@ -156,6 +186,12 @@ export default function LeadModal({
         <div className="grid gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
           {/* ------------------------------------------------ left: the lead */}
           <div className="space-y-4">
+            {lead.consent === 'withdrawn' && (
+              <InlineNotice tone="error">
+                <span className="font-semibold">Do not contact.</span> This person withdrew consent
+                {lead.consent_at ? ` on ${dateTime(lead.consent_at)}` : ''}{lead.consent_note ? `: ${lead.consent_note}` : '.'}
+              </InlineNotice>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <StatusChip status={lead.status} />
               {lead.platform && <PlatformBadge platform={lead.platform} />}
@@ -271,6 +307,17 @@ export default function LeadModal({
               <label className="label" htmlFor="l_notes">Notes</label>
               <textarea id="l_notes" rows={3} className="input resize-y" value={fields.notes} onChange={set('notes')} />
             </div>
+            <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+              <div>
+                <label className="label" htmlFor="l_consent">Consent</label>
+                <select id="l_consent" className="input" value={fields.consent}
+                  onChange={(e) => setFields((f) => (f ? { ...f, consent: e.target.value as Consent } : f))}>
+                  {CONSENT_OPTIONS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+                </select>
+              </div>
+              <Field id="l_consent_note" label="How consent was given or withdrawn" maxLength={300}
+                placeholder="Ticked the box on the website form" value={fields.consent_note} onChange={set('consent_note')} />
+            </div>
           </div>
 
           {/* -------------------------------------------- right: the timeline */}
@@ -303,6 +350,53 @@ export default function LeadModal({
           </div>
         </div>
       )}
+      {erasing && lead && (
+        <EraseDialog leadId={leadId} name={lead.name || lead.handle || 'this person'}
+          onClose={() => setErasing(false)} onErased={() => { onChanged(); onClose() }} />
+      )}
+    </Modal>
+  )
+}
+
+function EraseDialog({
+  leadId, name, onClose, onErased,
+}: { leadId: number; name: string; onClose: () => void; onErased: () => void }) {
+  const toast = useToast()
+  const [reason, setReason] = useState('')
+  const [block, setBlock] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true)
+    try {
+      await api.post(`/leads/${leadId}/erase`, { reason: reason.trim(), block_future: block })
+      toast.push('success', `${name}'s data was erased.`)
+      onErased()
+    } catch (e) {
+      toast.push('error', (e as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal open title={`Erase ${name}?`} onClose={onClose}
+      footer={<>
+        <button className="btn-ghost" onClick={onClose}>Cancel</button>
+        <button className="btn-danger" disabled={busy || reason.trim().length < 3} onClick={go}>
+          {busy ? <Spinner /> : <Eraser className="h-4 w-4" />} Erase
+        </button>
+      </>}>
+      <p className="text-sm text-ink-700">
+        For a request to be forgotten. The lead and its whole timeline are deleted and cannot be recovered
+        (except from a backup made before today). The audit log keeps <em>that</em> it was erased and why, but
+        nothing about the person.
+      </p>
+      <label className="label mt-4" htmlFor="e_reason">Request details</label>
+      <input id="e_reason" className="input" autoFocus maxLength={300} placeholder="Asked by email on 4 Dec"
+        value={reason} onChange={(e) => setReason(e.target.value)} />
+      <label className="mt-3 flex items-start gap-2 text-sm text-ink-700">
+        <input type="checkbox" className="mt-1" checked={block} onChange={(e) => setBlock(e.target.checked)} />
+        <span>Don't let them be added again by intake, import or by hand. Only a fingerprint of their email, phone and
+          handle is kept; an admin can lift it in Settings.</span>
+      </label>
     </Modal>
   )
 }

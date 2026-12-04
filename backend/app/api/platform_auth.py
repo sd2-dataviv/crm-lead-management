@@ -21,14 +21,16 @@ import time
 
 import httpx
 import jwt
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
+from app.core import context
 from app.core.config import settings
+from app.core.ratelimit import RateLimiter
 from app.db.session import get_db
 from app.models.org import Organization, User
-from app.services import identity
+from app.services import audit, identity
 
 logger = logging.getLogger("crm.auth")
 
@@ -114,11 +116,12 @@ def current_user(
     authorization: str | None = Header(default=None),
     x_auth_token: str | None = Header(default=None),
     x_wfh_user: str | None = Header(default=None),
+    x_dev_user: str | None = Header(default=None),
     db: Session = Depends(get_db),
 ) -> User:
     """Use on every route: the signed-in user, or 401."""
     if settings.AUTH_MODE == "dev":
-        user = identity.dev_user(db)
+        user = identity.dev_user(db, x_dev_user)
     elif x_wfh_user:
         user = _user_from_forwarded(db, x_wfh_user)
     else:
@@ -126,13 +129,18 @@ def current_user(
         if not token:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not signed in")
         user = _user_from_token(db, token)
+    context.user_id.set(user.id)
     if not user.is_active:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Your CRM account is disabled.")
     return user
 
 
-def require_admin(user: User = Depends(current_user)) -> User:
+def require_admin(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)) -> User:
     if not user.is_admin:
+        # A refused attempt is worth knowing about: a curious user, or a
+        # missing entry in CRM_ADMIN_EMAILS.
+        audit.record(db, user.organization_id, "auth.forbidden", actor=user,
+                     summary=f"Refused {request.method} {request.url.path}: admin only")
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only a CRM admin can do this.")
     return user
 
@@ -190,9 +198,12 @@ def platform_session(body: TokenIn, db: Session = Depends(get_db)):
     if settings.AUTH_MODE != "platform":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Platform sign-in is not enabled")
     user = _user_from_token(db, body.token.strip())
+    context.user_id.set(user.id)
     if not user.is_active:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Your CRM account is disabled.")
-    logger.info("[auth] signed in user id=%s role=%s", user.id, user.role)
+    logger.info("[auth] signed in", extra={"fields": {"user": user.id, "role": user.role}})
+    audit.record(db, user.organization_id, "auth.sign_in", actor=user, target_type="user", target_id=user.id,
+                 summary=f"Signed in as {user.role}")
     return {"access_token": body.token.strip(), **_session(db, user).model_dump()}
 
 
@@ -201,11 +212,27 @@ class LoginIn(BaseModel):
     password: str
 
 
+#: Failed sign-ins per email address (15 min), and across everyone (per minute).
+#: Keyed on the account being tried, not the IP: behind the platform's gateway
+#: the address we see is not the caller's.
+login_failures = RateLimiter(limit=max(1, settings.LOGIN_FAILURES_PER_15_MIN), window_seconds=15 * 60)
+login_failures_all = RateLimiter(limit=100, window_seconds=60)
+
+
+def _too_many_logins(wait: int) -> HTTPException:
+    return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS,
+                         f"Too many failed sign-ins. Try again in {max(1, wait // 60) if wait >= 60 else wait} "
+                         f"{'min' if wait >= 60 else 's'}.", headers={"Retry-After": str(wait)})
+
+
 @router.post("/login")
 def login(body: LoginIn, db: Session = Depends(get_db)):
     """Fallback form when opened outside the platform: the PLATFORM email + password."""
     if settings.AUTH_MODE != "platform":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Platform sign-in is not enabled")
+    account = body.email.strip().lower()[:320]
+    if wait := max(login_failures.retry_after(account), login_failures_all.retry_after("all")):
+        raise _too_many_logins(wait)
     try:
         r = httpx.post(
             _auth_url("/users/login"),
@@ -219,11 +246,15 @@ def login(body: LoginIn, db: Session = Depends(get_db)):
     except ValueError:
         data = {}
     if r.status_code != 200 or not data.get("access_token"):
+        login_failures.hit(account)
+        login_failures_all.hit("all")
+        logger.warning("[auth] password sign-in refused", extra={"fields": {"status": r.status_code}})
         detail = data.get("detail")
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             detail if isinstance(detail, str) and detail else "Wrong email or password",
         )
+    login_failures.reset(account)
     return platform_session(TokenIn(token=data["access_token"]), db)
 
 

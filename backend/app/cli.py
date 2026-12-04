@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from datetime import date, timedelta
 
+from app.db import migrate
 from app.db.session import SessionLocal
 from app.main import run_pending_migrations
 from app.models.lead import Lead
@@ -83,9 +84,13 @@ def main() -> None:
     commands.add_parser("seed-demo", help="Load a handful of example leads.")
     args = parser.parse_args()
 
-    run_pending_migrations()
     if args.command == "migrate":
+        # Always migrates, under the same lock as startup — this is the
+        # separate step to use when RUN_MIGRATIONS=false.
+        migrate.upgrade()
+        print("Database schema is up to date.")
         return
+    run_pending_migrations()
     if args.command == "seed-demo":
         print(seed_demo())
         return
