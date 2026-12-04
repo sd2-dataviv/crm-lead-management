@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { api, type Board, type Lead, type LeadStatus } from '../lib/api'
 import { useApi } from '../lib/useApi'
+import { useOnLeadsChanged } from '../lib/marketingOs'
 import { NEEDS_REASON, OPEN, STATUSES, STATUS_META, money } from '../lib/format'
 import { DueChip, ErrorState, LoadingBlock, Modal, PageHeader, ScoreBar, Spinner, useToast } from '../components/ui'
 import LeadModal from '../components/LeadModal'
@@ -10,6 +11,7 @@ const PER_COLUMN = 50
 
 export default function Pipeline() {
   const board = useApi<Board>(`/leads/board?per_column=${PER_COLUMN}`)
+  useOnLeadsChanged(board.refetch)
   const toast = useToast()
   const [openId, setOpenId] = useState<number | null>(null)
   const [dragging, setDragging] = useState<Lead | null>(null)

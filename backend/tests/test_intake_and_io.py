@@ -207,10 +207,11 @@ def test_marketing_os_leads_migrate_with_their_funnel_state(client, db, marketin
 
     me = client.get("/api/auth/me").json()
     org_id = me["organization"]["id"]
+    quiet = {"linked": 0, "suppressed": 0, "skipped_invalid": 0}
     assert import_database(db, org_id, marketing_os_db) == {
-        "found": 2, "created": 2, "already_imported": 0, "unmatched_owners": ["Aman"]}
+        "found": 2, "created": 2, "already_imported": 0, "unmatched_owners": ["Aman"], **quiet}
     assert import_database(db, org_id, marketing_os_db) == {
-        "found": 2, "created": 0, "already_imported": 2, "unmatched_owners": []}
+        "found": 2, "created": 0, "already_imported": 2, "unmatched_owners": [], **quiet}
 
     by_name = {l["name"]: l for l in leads(client)}
     priya = by_name["Priya"]

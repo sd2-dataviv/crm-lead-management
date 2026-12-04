@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Check, Copy, KeyRound, Plus, RefreshCw, Shuffle, ShieldOff, ShieldCheck, Trash2 } from 'lucide-react'
+import { Check, CloudDownload, Copy, KeyRound, Plus, RefreshCw, Shuffle, ShieldOff, ShieldCheck, Trash2 } from 'lucide-react'
 import { api, type Assignment, type BulkResult, type IntakeKey, type IntakeKeyCreated, type Settings as SettingsData } from '../lib/api'
 import { useApi } from '../lib/useApi'
 import { dateTime, relativeTime } from '../lib/format'
+import { describeSync, syncNowWithToast, type MarketingOsStatus } from '../lib/marketingOs'
 import { ErrorState, InlineNotice, LoadingBlock, Modal, PageHeader, Spinner, useToast } from '../components/ui'
 
 const STATE_CLS: Record<IntakeKey['state'], string> = {
@@ -23,6 +24,7 @@ export default function Settings() {
         <>
           <General settings={data} onSaved={setData} />
           <AssignmentSettings />
+          <MarketingOsSettings />
           <IntakeKeys legacy={data.legacy_intake_token_set} perMinute={data.intake_rate_per_minute} />
           <BlockList count={data.blocked_identifiers} onChanged={refetch} />
           <section className="card p-5">
@@ -412,6 +414,67 @@ function AssignmentSettings() {
         </button>
         <span className="text-caption text-ink-500">Closed leads are left alone. You can also assign a selection from the Leads page.</span>
       </div>
+    </section>
+  )
+}
+
+
+function MarketingOsSettings() {
+  const { data, error, refetch } = useApi<MarketingOsStatus>('/marketing-os')
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+
+  async function syncNow() {
+    setBusy(true)
+    await syncNowWithToast(toast.push)
+    setBusy(false)
+    refetch()
+  }
+
+  if (error) return <ErrorState error={error} onRetry={refetch} />
+  if (!data) return <LoadingBlock rows={2} />
+  const last = data.last
+  const failed = !!last?.detail?.error
+
+  return (
+    <section className="card p-5" aria-labelledby="mos-heading" data-testid="marketing-os-settings">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 id="mos-heading" className="t-title mb-1">Leads from ai-marketing-os</h2>
+          <p className="t-muted max-w-2xl text-sm">
+            New leads found by ai-marketing-os are copied here, as you, with their stage and score. People already in
+            the CRM are linked rather than added twice, and anyone on the block list is skipped.
+            {data.connected && (data.auto_sync_minutes > 0
+              ? ` It also syncs when an admin opens the app, at most every ${data.auto_sync_minutes} minutes.`
+              : ' It syncs only when you ask.')}
+          </p>
+        </div>
+        {data.connected && (
+          <button className="btn-ghost btn-sm" onClick={syncNow} disabled={busy}>
+            {busy ? <Spinner className="h-3 w-3" /> : <CloudDownload className="h-3.5 w-3.5" />} Sync now
+          </button>
+        )}
+      </div>
+
+      {!data.connected ? (
+        <div className="mt-3">
+          <InlineNotice tone="warn">
+            Not connected. On WorkflowHub this switches on once this app's <code>node.yaml</code> lists
+            {' '}<code>marketing-os</code> under <code>uses:</code> and the app is uploaded again.
+          </InlineNotice>
+        </div>
+      ) : last ? (
+        <div className="mt-3">
+          <InlineNotice tone={failed ? 'error' : 'info'}>
+            <span className="font-semibold">Last sync {relativeTime(last.at)}</span>
+            <span className="text-ink-500"> ({dateTime(last.at)}, {last.detail?.auto ? 'automatic, opened by ' : 'by '}{last.by})</span>
+            {': '}
+            {failed ? last.detail?.error : last.detail ? describeSync(last.detail) : last.summary}
+          </InlineNotice>
+        </div>
+      ) : (
+        <p className="mt-3 text-sm text-ink-500">No sync yet.</p>
+      )}
     </section>
   )
 }

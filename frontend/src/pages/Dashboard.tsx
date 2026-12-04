@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { AlarmClock, BadgeCheck, CircleDollarSign, Flame, Target, Users } from 'lucide-react'
 import type { Lead, LeadPage, Summary } from '../lib/api'
 import { useApi } from '../lib/useApi'
+import { useOnLeadsChanged } from '../lib/marketingOs'
 import { SOURCE_LABELS, STATUSES, localToday, money, titleCase } from '../lib/format'
 import {
   DueChip, EmptyState, ErrorState, InlineNotice, LoadingBlock, PageHeader, ScoreBar, StatCard,
@@ -18,6 +19,7 @@ export default function Dashboard() {
   const [openId, setOpenId] = useState<number | null>(null)
 
   const reload = () => { summary.refetch(); due.refetch(); hot.refetch() }
+  useOnLeadsChanged(reload)
   const s = summary.data
 
   return (

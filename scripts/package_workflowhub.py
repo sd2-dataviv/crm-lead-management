@@ -69,8 +69,12 @@ def ensure_env() -> dict[str, str]:
         fail(f"{where}: INTAKE_TOKEN is too short (16+ characters); or leave it blank and use intake keys.")
     if env.get("LLM_BASE_URL", "").startswith("fake://") and env.get("AI_ENABLED", "true").lower() != "false":
         fail(f"{where}: LLM_BASE_URL=fake:// gives canned AI answers — set the real server, or AI_ENABLED=false.")
-    if "WFH_AUTH_SERVICE_URL" in env:
-        fail(f"{where}: remove WFH_AUTH_SERVICE_URL — WorkflowHub injects it, and this would override it.")
+    for injected in ("WFH_AUTH_SERVICE_URL", "MARKETING_OS_API_URL", "WFH_APP_KEY"):
+        if env.get(injected):
+            fail(f"{where}: remove {injected} — WorkflowHub injects it, and this would override it.")
+    if env.get("MARKETING_OS_API_KEY"):
+        fail(f"{where}: remove MARKETING_OS_API_KEY — it is for local development; on WorkflowHub the sync "
+             "runs as the signed-in admin.")
     return env
 
 

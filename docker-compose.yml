@@ -35,6 +35,10 @@ services:
       # DATABASE_URL in .env, which describes the database from outside Docker.
       DB_HOST: db
       BACKUP_DIR: /backups
+      # Provided by WorkflowHub (`uses:` in node.yaml); passed through so they
+      # reach the API however the platform supplies them. Empty outside it.
+      MARKETING_OS_API_URL: ${MARKETING_OS_API_URL:-}
+      WFH_APP_KEY: ${WFH_APP_KEY:-}
     volumes:
       # Shared with `backup`: the API lists, serves and uploads dumps and asks
       # for backups/restores here (the app owner has no shell on WorkflowHub).

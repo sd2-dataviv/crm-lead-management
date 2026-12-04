@@ -4,6 +4,7 @@
 
 ```
  ai-marketing-os ──POST /api/v1/intake/leads──┐   (X-Intake-Token)
+ ai-marketing-os ◀─GET list_leads (as the admin)┤   (uses: marketing-os, via WorkflowHub)
  web forms / Zapier ──────────────────────────┤
                                               ▼
  Browser ── nginx (web) ── /api ──▶  FastAPI (api)  ──▶  SQLite / Postgres
@@ -58,7 +59,8 @@ backend/app/
   services/bulk.py            bulk assign / auto-assign / stage / task / delete (one transaction)
   services/reports.py         trends, source & platform performance, time in stage, forecast, people
   services/csv_io.py          CSV parse (header aliases, encodings) and export (formula neutralising)
-  services/marketing_os_import.py   reads an ai-marketing-os DB read-only
+  services/marketing_os_import.py   ai-marketing-os lead records → CRM leads (file copy and live sync)
+  services/marketing_os_sync.py     fetches the admin's leads from ai-marketing-os over WorkflowHub
   models/lead.py         Lead, LeadActivity, LeadTask
   schemas/lead.py        request/response validation
   cli.py                 migrate · seed-demo · import-marketing-os
@@ -285,6 +287,8 @@ at head and refuses to start otherwise; `python -m app.cli migrate` then runs as
 | Decision | Reasoning |
 |---|---|
 | **Push intake instead of pulling from an inbox** | The original read `engagement_items` in the same database. A standalone CRM must not reach into another app's DB at runtime, so the marketing app (or anything else) posts its triaged items. The promotion threshold and merge rule are unchanged. |
+| **Pull from ai-marketing-os over WorkflowHub's app API** (after phase 4) | ai-marketing-os exposes `list_leads` but cannot be changed to push. The CRM declares `uses: marketing-os` and calls it as the signed-in admin (`X-Auth-Token` + `X-Wfh-App-Key`), so it sees exactly what that admin may see in ai-marketing-os. No timer: a call needs a person's token, so a sync runs on **Sync now** or when an admin opens the app and the last one is older than `MARKETING_OS_SYNC_MINUTES`. The last sync is read from the audit log (failures count, so an outage is not retried on every page load). One sync at a time per process. ai-marketing-os returns at most 500 leads per call; a full page is fetched again stage by stage. |
+| **Upstream state wins on arrival, the CRM's after** | A new lead keeps its ai-marketing-os stage, score and next action. A person already in the CRM is linked (timeline entry carrying the key; blanks filled), never overwritten. The key `marketing-os:lead:<id>` sits on the lead or that timeline entry, so a re-sync and the one-off file copy never create anyone twice. Leads that arrive scored are not re-scored by the CRM's AI. |
 | **Stage changes go through one endpoint** (`POST /leads/{id}/status`), not `PATCH` | Keeps "who qualified this" and the required reason impossible to bypass. |
 | **Reason required for `disqualified` and `lost`**, enforced server-side | The original only enforced it in the UI. A bare "lost" teaches nobody anything. |
 | **Rates: qualification = passed review ÷ reviewed; conversion = converted ÷ passed review** | The original counted only leads *currently* in `qualified`, so a lead moving on to `contacted` made the qualification rate drop. Any stage past `new` has been reviewed. |

@@ -125,8 +125,9 @@ class LeadFilters:
         column = SORTABLE[self.sort]
         direction = column.asc() if self.order == "asc" else column.desc()
         # Blank values last in either direction — "soonest due" must not open
-        # with every lead that has no due date. Id breaks ties so paging is stable.
-        return (column.is_(None), direction, Lead.id.desc())
+        # with every lead that has no due date. Id breaks ties, in the same
+        # direction, so paging is stable and a batch keeps its arrival order.
+        return (column.is_(None), direction, Lead.id.asc() if self.order == "asc" else Lead.id.desc())
 
 
 def _get(db: Session, lead_id: int, user: User) -> Lead:

@@ -3,6 +3,7 @@ import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { Activity, AlertTriangle, BarChart3, CheckSquare, Columns3, LayoutDashboard, LogOut, Menu, Moon, ScrollText, Settings, ShieldCheck, Sparkles, Sun, Target, Users, X } from 'lucide-react'
 import { DEV_USER_KEY, devUser } from '../lib/api'
 import { useAuth } from '../lib/auth'
+import { useMarketingOsAutoSync } from '../lib/marketingOs'
 import { useTheme } from '../lib/theme'
 
 const NAV = [
@@ -69,6 +70,7 @@ export default function Layout() {
   const location = useLocation()
 
   useEffect(() => setOpen(false), [location.pathname])
+  useMarketingOsAutoSync()
 
   const sidebar = (
     <div className="flex h-full flex-col border-r border-hairline bg-sidebar text-ink-600">

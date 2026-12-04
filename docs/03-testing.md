@@ -7,7 +7,7 @@ cd backend
 .venv/Scripts/python -m pytest -q      # Windows; .venv/bin/python on macOS/Linux
 ```
 
-147 tests, about nine seconds. They pass on both SQLite and PostgreSQL 16. For Postgres, set
+155 tests, about ten seconds. They pass on both SQLite and PostgreSQL 16. For Postgres, set
 `TEST_DATABASE_URL` to a throwaway database such as `crm_test`.
 
 - The suite builds its database **through the real Alembic migrations**, not `create_all`.
@@ -55,6 +55,7 @@ cd backend
 | Assignment (phase 4) | intake leads go to the least-loaded person, ties to whoever waited longest; off → unassigned again; can't switch on with an empty pool; distributing the backlog leaves closed leads alone; settings and distribution audited; users refused | WP-2 |
 | Bulk (phase 4) | users refused; assign, re-assign (unchanged counted), stage change needing a reason with nothing moved without one, unknown ids counted, task to each owner, delete needing `confirm`; automatic assignment of a selection and the empty-pool refusal; a bad owner refused before anything changes; "select all" ids honour the filters; every action audited | WP-3 |
 | Reports (phase 4) | trend totals (new, passed review, converted, lost, won value); source rates, won value and days to convert; per-person rows; a user's report limited to their leads and their row; time in stage from backdated history (median, usual, stuck leads); forecast win chance and weighted value; "too little history" says so | WP-4 |
+| ai-marketing-os sync | leads arrive with stage, score, qualifier, creation date, links and next action as a task; the call carries the admin's token and the app key to `…/api/v1/leads`; a re-sync adds nothing; a person already here is linked (blanks filled, stage kept) and recognised next time; erased people skipped; a full page of 500 is fetched again per stage; new leads auto-assigned, and only unscored ones queued for AI scoring; 403, timeout and malformed answers explained and audited; automatic sync only when due, never when set to 0, "not connected" without the address; users refused | WP-5 |
 | Delete | lead and timeline removed; 404s for missing ids on every route | FR-14 |
 
 ## Build checks (frontend)
@@ -72,8 +73,8 @@ npx playwright install chromium     # once; or PW_CHANNEL=msedge to use an insta
 npm run e2e
 ```
 
-Thirteen journeys, about 35 seconds, against an API started by the test runner (dev mode, a fresh SQLite file)
-and a Vite server:
+Fifteen journeys, about 40 seconds, against an API started by the test runner (dev mode, a fresh SQLite file),
+a Vite server, and a stand-in ai-marketing-os (`e2e/fake_marketing_os.py`, two fixed leads):
 
 1. An admin adds a lead, qualifies it, logs a call, marks it contacted, then lost with a reason.
 2. A user sees only their own lead, with no Export, Import, Settings, owner picker, Delete or Erase. Opening
@@ -92,6 +93,9 @@ and a Vite server:
 12. An admin selects three leads, assigns them all to a user, then marks them all lost with one reason.
 13. The Reports page shows every section, its table view and the monthly grouping; a user sees "You" instead
     of "People".
+14. An admin syncs from ai-marketing-os in Settings: two leads arrive with their score and next-action task;
+    syncing again from the Leads page adds nothing.
+15. A user has no sync button, and the sync endpoint refuses them.
 
 The browser tests use `LLM_BASE_URL=fake://`, which gives fixed answers without a model server.
 
@@ -242,6 +246,15 @@ Found and fixed during this pass:
 - **Ties in automatic assignment depended on the clock.** Two people could be given leads within the same
   clock tick on Windows. Within a batch, ties now go by turn.
 
+### ai-marketing-os sync, 2026-12-04
+
+- The deployed ai-marketing-os `GET /api/v1/leads` was checked for the shape of its answer only (a plain list;
+  field names as in the code). No lead data was copied or kept.
+- Found and fixed: leads created in the same batch could list in reverse order when sorted oldest first. The id
+  tie-break now follows the chosen direction.
+- Changed after a first run: the CRM's AI re-scored leads that ai-marketing-os had already scored (86 → 64).
+  Leads that arrive scored now keep their score.
+
 ## Not covered
 
 - No load test. The list is paged and indexed, but has not been measured at scale.
@@ -256,6 +269,9 @@ Found and fixed during this pass:
   other models, so a cold start can take up to three minutes. Jobs wait and retry; they are not lost.
 - **The model server from WorkflowHub.** It answered from inside the local Docker stack, not yet from
   WorkflowHub's own containers. First check after upload: the System page's "AI model server" line.
+- **The ai-marketing-os sync through WorkflowHub.** Tested against a stand-in; the real call (injected
+  address, app key, the admin's token) runs only after upload. First check: Settings → Leads from
+  ai-marketing-os → Sync now.
 - **Duplicate dismissals are not stored.** A pair an admin decides is not a duplicate keeps being shown.
 - **Themes include one-off items.** Every lost or won reason is counted, even ones that occur only once.
 - **Model quality beyond the 20 evaluation cases** has not been measured. Calibration on real outcomes is the

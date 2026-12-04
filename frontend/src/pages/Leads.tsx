@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { ArrowDown, ArrowUp, Download, Plus, Search, Sparkles, Upload, Users, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, CloudDownload, Download, Plus, Search, Sparkles, Upload, Users, X } from 'lucide-react'
 import { api, type AIJob, type AskOutput, type LeadPage, type Summary } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { usePeople } from '../lib/people'
 import { useApi } from '../lib/useApi'
 import { jobProblem, useAIStatus, waitForJob } from '../lib/ai'
+import { syncNowWithToast, useOnLeadsChanged, type MarketingOsStatus } from '../lib/marketingOs'
 import { SOURCE_LABELS, STATUSES, localToday, money, relativeTime, titleCase } from '../lib/format'
 import {
   DueChip, EmptyState, ErrorState, InlineNotice, LoadingBlock, PageHeader, PlatformBadge, ScoreBar, StatusChip, Spinner,
@@ -96,6 +97,7 @@ export default function Leads() {
   const list = useApi<LeadPage>(`/leads?${filterQs}&limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`)
   const summary = useApi<Summary>(`/leads/summary?today=${today}`)
   const reload = () => { list.refetch(); summary.refetch() }
+  useOnLeadsChanged(reload)
 
   const setParam = (key: string, value: string) => {
     setParams((prev) => {
@@ -214,6 +216,7 @@ export default function Leads() {
                   {exporting ? <Spinner /> : <Download className="h-4 w-4" />} Export
                 </button>
                 <button onClick={() => setDialog('import')} className="btn-ghost"><Upload className="h-4 w-4" /> Import</button>
+                <MarketingOsButton />
               </>
             )}
             <button onClick={() => setDialog('add')} className="btn-primary"><Plus className="h-4 w-4" /> Add lead</button>
@@ -454,5 +457,25 @@ function AskBox({ onAnswer }: { onAnswer: (out: AskOutput) => void }) {
       </form>
       {error && <p className="mt-1.5 text-sm text-red-700" role="alert">{error}</p>}
     </div>
+  )
+}
+
+
+/** Admins: pull new leads from ai-marketing-os now. Hidden until it is connected. */
+function MarketingOsButton() {
+  const status = useApi<MarketingOsStatus>('/marketing-os')
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+  if (!status.data?.connected) return null
+  async function run() {
+    setBusy(true)
+    await syncNowWithToast(toast.push)
+    setBusy(false)
+    status.refetch()
+  }
+  return (
+    <button onClick={run} className="btn-ghost" disabled={busy} title="Bring new leads across from ai-marketing-os">
+      {busy ? <Spinner /> : <CloudDownload className="h-4 w-4" />} Sync ai-marketing-os
+    </button>
   )
 }

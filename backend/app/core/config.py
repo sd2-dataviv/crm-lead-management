@@ -45,6 +45,17 @@ class Settings(BaseSettings):
     #: Comma-separated emails of CRM admins. Everyone else is a "user".
     CRM_ADMIN_EMAILS: str = ""
 
+    #: Leads from the ai-marketing-os app (see services/marketing_os_sync.py).
+    #: On WorkflowHub, MARKETING_OS_API_URL and WFH_APP_KEY are injected because
+    #: node.yaml declares `uses: marketing-os`; never set them in the upload.
+    MARKETING_OS_API_URL: str = ""
+    WFH_APP_KEY: str = ""
+    #: Local development only: an ai-marketing-os API key (sent as X-API-Key).
+    MARKETING_OS_API_KEY: str = ""
+    #: Sync automatically when an admin opens the app, at most this often; 0 = only by hand.
+    MARKETING_OS_SYNC_MINUTES: int = 15
+    MARKETING_OS_TIMEOUT_SECONDS: float = 30
+
     #: Dev mode only: the operator every request acts as, and their role.
     BOOTSTRAP_EMAIL: str = ""
     BOOTSTRAP_NAME: str = ""

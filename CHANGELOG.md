@@ -2,6 +2,18 @@
 
 ## 2.0.0 — unreleased (WorkflowHub release)
 
+### Leads from ai-marketing-os, live
+
+- The CRM pulls new leads from ai-marketing-os over WorkflowHub (`uses: marketing-os` in `node.yaml`), as the
+  signed-in admin. **Settings → Leads from ai-marketing-os** shows the connection and last sync, with
+  **Sync now**; admins also have **Sync ai-marketing-os** on the Leads page. It also syncs when an admin opens
+  the app, at most every `MARKETING_OS_SYNC_MINUTES` (default 15).
+- Leads keep their stage, score, qualifier and next action (as a task), and are never brought in twice — also
+  not after the one-off file copy. People already in the CRM are linked rather than doubled; erased people are
+  skipped. New leads go through automatic assignment; only unscored ones are scored by the AI here.
+- Every sync, failed ones included, is in the audit log as `marketing_os.sync`.
+- Fixed: sorting oldest first listed a batch of leads with the same timestamp newest first.
+
 ### Phase 4: tasks, assignment, bulk actions and reports
 
 **Tasks**

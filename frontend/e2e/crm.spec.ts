@@ -268,3 +268,38 @@ test('reports show trends, sources, time in stage, forecast and people', async (
   await page.goto('/reports')
   await expect(page.getByRole('heading', { name: 'You', exact: true })).toBeVisible()
 })
+
+test('an admin pulls leads across from ai-marketing-os', async ({ page }) => {
+  await actAs(page, ADMIN)
+  await page.goto('/settings')
+  const section = page.getByTestId('marketing-os-settings')
+  await expect(section.getByText('No sync yet.')).toBeVisible()
+  await section.getByRole('button', { name: 'Sync now' }).click()
+  await expect(page.getByText(/ai-marketing-os: 2 new leads from 2 checked/)).toBeVisible()
+  await expect(section.getByText(/Last sync/)).toBeVisible()
+
+  // They arrive with the stage and score they had, and their next action as a task.
+  await page.goto('/leads?search=from marketing')
+  await expect(page.getByText('Mira from marketing')).toBeVisible()
+  await expect(page.getByText('Kabir from marketing')).toBeVisible()
+  await page.getByText('Mira from marketing').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('button', { name: 'Mark "Send the fee sheet" done' })).toBeVisible()
+  await expect(dialog.getByText('86', { exact: true })).toBeVisible()  // its score from ai-marketing-os stands
+  await expect(dialog.getByText(/Imported from ai-marketing-os/)).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  // Again from the Leads page: nothing doubled.
+  await page.getByRole('button', { name: 'Sync ai-marketing-os' }).click()
+  await expect(page.getByText(/ai-marketing-os: 0 new leads from 2 checked/)).toBeVisible()
+  await expect(page.getByText('Mira from marketing')).toHaveCount(1)
+})
+
+test('a user has no ai-marketing-os sync', async ({ page, request }) => {
+  await actAs(page, USER)
+  await page.goto('/leads')
+  await expect(page.getByRole('heading', { name: 'Leads' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Sync ai-marketing-os' })).toHaveCount(0)
+  const res = await request.post(`${API}/marketing-os/sync`, { headers: { 'X-Dev-User': USER } })
+  expect(res.status()).toBe(403)
+})

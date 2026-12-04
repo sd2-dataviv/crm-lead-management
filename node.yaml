@@ -52,3 +52,11 @@ api:
       params:
         - {name: kind, type: text, required: false}
         - {name: body, type: text, required: true}
+
+# Apps this one calls. WorkflowHub injects MARKETING_OS_API_URL (an internal
+# address) and WFH_APP_KEY; the CRM calls list_leads as the signed-in admin to
+# bring their ai-marketing-os leads across (Leads → Sync, or automatically).
+uses:
+  - app: marketing-os
+    as: MARKETING_OS
+    endpoints: [list_leads]

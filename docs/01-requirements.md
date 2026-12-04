@@ -191,6 +191,8 @@ customer without a person.
 | WP-3 | **Bulk actions** on a selection of leads (or all matching the filters): assign (to a person, nobody, or automatically), move to a stage (one reason for all), add a task, delete. | **Done** |
 | WP-4 | **Reports**: trends over time, performance by source and platform, time in stage with leads stuck longer than usual, a forecast weighted by each stage's win chance, and per-person figures. | **Done** |
 
+| WP-5 | **Leads from ai-marketing-os, live**: new leads in ai-marketing-os (marketing-with-ai-v2) come into the CRM without a file copy, keeping stage, score and next action; never twice; people already here are linked; erased people stay out. Admins sync by hand or automatically on opening the app. | **Done** |
+
 **Phase 4 decisions (agreed 2026-12-04)**
 
 | Topic | Decision |

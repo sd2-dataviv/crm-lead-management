@@ -294,6 +294,26 @@ Once it is deployed:
 
 ## Bringing leads across from ai-marketing-os
 
+**Live sync (WorkflowHub):** the CRM pulls new leads from ai-marketing-os itself, as the signed-in admin.
+
+- `node.yaml` lists `marketing-os` under `uses:` (endpoint `list_leads`). After an upload WorkflowHub starts the
+  CRM with `MARKETING_OS_API_URL` and `WFH_APP_KEY`; do not set those yourself.
+- **Settings → Leads from ai-marketing-os** shows whether it is connected and how the last sync went, with
+  **Sync now**. Admins also get **Sync ai-marketing-os** on the Leads page.
+- When an admin opens the app and the last sync is older than `MARKETING_OS_SYNC_MINUTES` (default 15; `0` =
+  only by hand), it syncs quietly and says so only if leads arrived. There is no background timer: a call to
+  ai-marketing-os needs a signed-in person.
+- Each lead keeps its stage, score, who qualified it and its next action (as a task). It is keyed on its
+  ai-marketing-os id, so syncing again never doubles it, and the one-off copy below shares the same key.
+- Someone already in the CRM (same email, or same handle on the same platform) is **linked**, not added
+  again: their timeline notes the ai-marketing-os lead, blank contact details are filled in, and nothing a
+  person set changes. People on the block list are skipped.
+- New leads go through automatic assignment like intake. The AI here scores only those that arrive without a
+  score.
+- The admin must be able to open ai-marketing-os with the same WorkflowHub account; otherwise the sync reports
+  that ai-marketing-os refused the request.
+- Local development: set `MARKETING_OS_API_URL` to the app's address and `MARKETING_OS_API_KEY` to an API key.
+
 **Existing leads, once:**
 
 ```bash
