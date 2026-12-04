@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, Up
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user, get_org_id
+from app.api.deps import get_current_user, require_admin
 from app.db.session import get_db
 from app.models.enums import LeadSource, LeadStatus
 from app.models.lead import Lead
@@ -49,7 +49,7 @@ class LeadFilters:
         status_filter: LeadStatus | None = Query(None, alias="status"),
         platform: str | None = Query(None, max_length=32),
         source: LeadSource | None = None,
-        owner: str | None = Query(None, max_length=200),
+        owner_id: int | None = Query(None, ge=1),
         unassigned: bool = False,
         min_score: float | None = Query(None, ge=0, le=100),
         search: str | None = Query(None, max_length=200),
@@ -61,7 +61,7 @@ class LeadFilters:
         self.status = status_filter
         self.platform = platform
         self.source = source
-        self.owner = owner
+        self.owner_id = owner_id
         self.unassigned = unassigned
         self.min_score = min_score
         self.search = (search or "").strip()
@@ -70,8 +70,8 @@ class LeadFilters:
         self.sort = sort
         self.order = order
 
-    def apply(self, db: Session, org_id: int):
-        query = db.query(Lead).filter(Lead.organization_id == org_id)
+    def apply(self, db: Session, org_id: int, user: User):
+        query = leads_service.scoped(db.query(Lead), org_id, user)
         if self.status:
             query = query.filter(Lead.status == self.status)
         if self.platform:
@@ -79,9 +79,9 @@ class LeadFilters:
         if self.source:
             query = query.filter(Lead.source == self.source)
         if self.unassigned:
-            query = query.filter(Lead.owner == "")
-        elif self.owner:
-            query = query.filter(Lead.owner == self.owner)
+            query = query.filter(Lead.owner_id.is_(None))
+        elif self.owner_id:
+            query = query.filter(Lead.owner_id == self.owner_id)
         if self.min_score is not None:
             query = query.filter(Lead.score >= self.min_score)
         if self.due:
@@ -108,11 +108,21 @@ class LeadFilters:
         return (column.is_(None), direction, Lead.id.desc())
 
 
-def _get(db: Session, lead_id: int, org_id: int) -> Lead:
+def _get(db: Session, lead_id: int, user: User) -> Lead:
+    """The lead, or 404 — also when it exists but is not this user's to see."""
     lead = db.get(Lead, lead_id)
-    if lead is None or lead.organization_id != org_id:
+    if lead is None or lead.organization_id != user.organization_id or not leads_service.can_see(user, lead):
         raise HTTPException(status_code=404, detail="Lead not found.")
     return lead
+
+
+def _check_owner(db: Session, owner_id: int | None, user: User) -> None:
+    """An owner must be an active user in the same organisation."""
+    if owner_id is None:
+        return
+    owner = db.get(User, owner_id)
+    if owner is None or owner.organization_id != user.organization_id or not owner.is_active:
+        raise HTTPException(status_code=400, detail="owner_id: no such active user.")
 
 
 @router.get("", response_model=LeadPage)
@@ -121,9 +131,9 @@ def list_leads(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
-    org_id: int = Depends(get_org_id),
+    user: User = Depends(get_current_user),
 ):
-    query = filters.apply(db, org_id)
+    query = filters.apply(db, user.organization_id, user)
     total = query.count()
     items = query.order_by(*filters.ordering()).offset(offset).limit(limit).all()
     return LeadPage(items=items, total=total, limit=limit, offset=offset)
@@ -131,19 +141,19 @@ def list_leads(
 
 @router.get("/summary")
 def lead_summary(
-    today: date | None = None, db: Session = Depends(get_db), org_id: int = Depends(get_org_id)
+    today: date | None = None, db: Session = Depends(get_db), user: User = Depends(get_current_user)
 ):
-    return leads_service.summary(db, org_id, today)
+    return leads_service.summary(db, user.organization_id, user, today)
 
 
 @router.get("/board")
 def lead_board(
     per_column: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
-    org_id: int = Depends(get_org_id),
+    user: User = Depends(get_current_user),
 ):
     """Leads grouped by stage for the pipeline view."""
-    columns = leads_service.board(db, org_id, per_column)
+    columns = leads_service.board(db, user.organization_id, user, per_column)
     return {
         status_key: {
             "total": column["total"],
@@ -158,10 +168,10 @@ def lead_board(
 def export_leads(
     filters: LeadFilters = Depends(),
     db: Session = Depends(get_db),
-    org_id: int = Depends(get_org_id),
+    admin: User = Depends(require_admin),
 ):
-    """The filtered list as CSV — every matching row, not just the visible page."""
-    leads = filters.apply(db, org_id).order_by(*filters.ordering()).limit(MAX_EXPORT_ROWS).all()
+    """Admin only. The filtered list as CSV — every matching row, not just the visible page."""
+    leads = filters.apply(db, admin.organization_id, admin).order_by(*filters.ordering()).limit(MAX_EXPORT_ROWS).all()
     return Response(
         content=csv_io.export_csv(leads),
         media_type="text/csv; charset=utf-8",
@@ -173,10 +183,9 @@ def export_leads(
 def import_leads(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    org_id: int = Depends(get_org_id),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_admin),
 ):
-    """Create leads from a CSV. Imported leads start as NEW: a person still qualifies them."""
+    """Admin only. Create leads from a CSV. Imported leads start as NEW: a person still qualifies them."""
     raw = file.file.read(MAX_IMPORT_BYTES + 1)
     if len(raw) > MAX_IMPORT_BYTES:
         raise HTTPException(status_code=413, detail="That file is over the 2 MB import limit.")
@@ -192,7 +201,7 @@ def import_leads(
             status_code=400,
             detail="No name, email or handle column found — there is nothing to identify a lead by.",
         )
-    result = leads_service.import_rows(db, org_id, rows, actor_label=label(user))
+    result = leads_service.import_rows(db, user.organization_id, rows, actor=user)
     result["ignored_columns"] = ignored
     return result
 
@@ -202,28 +211,44 @@ def create_lead(
     payload: LeadCreate,
     allow_duplicate: bool = False,
     db: Session = Depends(get_db),
-    org_id: int = Depends(get_org_id),
     user: User = Depends(get_current_user),
 ):
+    """Add a lead by hand. A user's new lead is theirs; an admin may assign anyone."""
+    org_id = user.organization_id
+    if payload.owner_id not in (None, user.id) and not user.is_admin:
+        raise HTTPException(status_code=403, detail="Only a CRM admin can assign a lead to someone else.")
+    _check_owner(db, payload.owner_id, user)
+
     if not allow_duplicate:
         duplicate = leads_service.find_duplicate(
             db, org_id, email=payload.email, handle=payload.handle, platform=payload.platform
         )
         if duplicate is not None:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "message": f"{duplicate.name or 'A lead'} is already in the CRM with the same "
-                    f"{'email' if payload.email and duplicate.email == payload.email else 'handle'}.",
+            same = "email" if payload.email and duplicate.email == payload.email else "handle"
+            if leads_service.can_see(user, duplicate):
+                detail = {
+                    "message": f"{duplicate.name or 'A lead'} is already in the CRM with the same {same}.",
                     "duplicate_id": duplicate.id,
-                },
-            )
-    return leads_service.create_lead(db, org_id, payload.model_dump(), actor_label=label(user))
+                }
+            else:
+                # Say it exists, not whose it is or what it holds.
+                detail = {
+                    "message": f"A lead with the same {same} is already in the CRM and belongs to "
+                    "someone else. Ask a CRM admin to assign it to you.",
+                    "duplicate_id": None,
+                }
+            raise HTTPException(status_code=409, detail=detail)
+
+    data = payload.model_dump()
+    data["created_by_id"] = user.id
+    if data.get("owner_id") is None and not user.is_admin:
+        data["owner_id"] = user.id
+    return leads_service.create_lead(db, org_id, data, actor_label=label(user))
 
 
 @router.get("/{lead_id}", response_model=LeadDetail)
-def get_lead(lead_id: int, db: Session = Depends(get_db), org_id: int = Depends(get_org_id)):
-    return _get(db, lead_id, org_id)
+def get_lead(lead_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return _get(db, lead_id, user)
 
 
 @router.patch("/{lead_id}", response_model=LeadDetail)
@@ -231,13 +256,15 @@ def update_lead(
     lead_id: int,
     payload: LeadUpdate,
     db: Session = Depends(get_db),
-    org_id: int = Depends(get_org_id),
     user: User = Depends(get_current_user),
 ):
-    lead = _get(db, lead_id, org_id)
-    return leads_service.update_lead(
-        db, lead, payload.model_dump(exclude_unset=True), actor_label=label(user)
-    )
+    lead = _get(db, lead_id, user)
+    changes = payload.model_dump(exclude_unset=True)
+    if "owner_id" in changes and changes["owner_id"] != lead.owner_id:
+        if not user.is_admin:
+            raise HTTPException(status_code=403, detail="Only a CRM admin can assign or reassign a lead.")
+        _check_owner(db, changes["owner_id"], user)
+    return leads_service.update_lead(db, lead, changes, actor_label=label(user))
 
 
 @router.post("/{lead_id}/status", response_model=LeadDetail)
@@ -245,11 +272,10 @@ def change_status(
     lead_id: int,
     payload: StatusRequest,
     db: Session = Depends(get_db),
-    org_id: int = Depends(get_org_id),
     user: User = Depends(get_current_user),
 ):
     """Qualify, disqualify or move a lead along. Always attributed to a person."""
-    lead = _get(db, lead_id, org_id)
+    lead = _get(db, lead_id, user)
     try:
         return leads_service.set_status(
             db, lead, payload.status, actor_label=label(user), reason=payload.reason
@@ -263,15 +289,15 @@ def log_activity(
     lead_id: int,
     payload: ActivityCreate,
     db: Session = Depends(get_db),
-    org_id: int = Depends(get_org_id),
     user: User = Depends(get_current_user),
 ):
     """Add a note, call, email or meeting to the lead's timeline."""
-    lead = _get(db, lead_id, org_id)
+    lead = _get(db, lead_id, user)
     return leads_service.add_activity(db, lead, payload.kind, payload.body, actor_label=label(user))
 
 
 @router.delete("/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_lead(lead_id: int, db: Session = Depends(get_db), org_id: int = Depends(get_org_id)):
-    db.delete(_get(db, lead_id, org_id))
+def delete_lead(lead_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+    """Admin only. Users close a lead as lost or disqualified instead."""
+    db.delete(_get(db, lead_id, admin))
     db.commit()

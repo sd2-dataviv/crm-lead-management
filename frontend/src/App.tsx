@@ -4,12 +4,13 @@ import { AuthProvider, useAuth } from './lib/auth'
 import { ThemeProvider } from './lib/theme'
 import { Spinner, ToastProvider } from './components/ui'
 import Layout from './components/Layout'
+import SignIn from './components/SignIn'
 import Dashboard from './pages/Dashboard'
 import Leads from './pages/Leads'
 import Pipeline from './pages/Pipeline'
 
 function Ready({ children }: { children: React.ReactNode }) {
-  const { user, loading, error, starting, waited, retry } = useAuth()
+  const { user, loading, needsLogin, error, starting, waited, retry } = useAuth()
   if (loading) {
     return (
       <div className="grid h-full place-items-center text-ink-400">
@@ -34,12 +35,13 @@ function Ready({ children }: { children: React.ReactNode }) {
       </div>
     )
   }
+  if (needsLogin) return <SignIn />
   if (!user) {
     return (
       <div className="grid h-full place-items-center p-6">
         <div className="card max-w-md p-6 text-center">
           <AlertTriangle className="mx-auto mb-3 h-6 w-6 text-amber-500" />
-          <p className="font-semibold text-ink-900">Could not load the configured account</p>
+          <p className="font-semibold text-ink-900">Could not load your account</p>
           {error && <p className="mt-1.5 break-words text-sm text-ink-500">{error}</p>}
           <button onClick={retry} className="btn-ghost btn-sm mt-4">
             <RefreshCw className="h-3.5 w-3.5" /> Try again

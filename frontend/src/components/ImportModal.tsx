@@ -48,7 +48,7 @@ export default function ImportModal({ onClose, onImported }: { onClose: () => vo
         <p className="text-sm text-ink-500">
           The first row must be headers. Recognised columns: <code>name</code>, <code>email</code>, <code>phone</code>,{' '}
           <code>company</code>, <code>handle</code>, <code>platform</code>, <code>location</code>, <code>interest</code>,{' '}
-          <code>message</code>, <code>owner</code>, <code>score</code>, <code>value_estimate</code>, <code>next_action</code>,{' '}
+          <code>message</code>, <code>owner</code> (a person's email or name), <code>score</code>, <code>value_estimate</code>, <code>next_action</code>,{' '}
           <code>next_action_due</code>, <code>notes</code>. Common variants like “Full Name” or “Mobile” work too.
           Rows matching an existing lead's email, or handle on the same platform, are skipped.
         </p>
@@ -60,6 +60,13 @@ export default function ImportModal({ onClose, onImported }: { onClose: () => vo
               {result.skipped_duplicates > 0 && ` ${result.skipped_duplicates} skipped as duplicates.`}
               {result.ignored_columns.length > 0 && ` Columns ignored: ${result.ignored_columns.join(', ')}.`}
             </InlineNotice>
+            {result.unknown_owners?.length > 0 && (
+              <InlineNotice tone="warn">
+                No CRM user matches {result.unknown_owners.length === 1 ? 'this owner' : 'these owners'}, so those
+                leads were left unassigned: {result.unknown_owners.join(', ')}. People appear here once they have
+                signed in to the CRM.
+              </InlineNotice>
+            )}
             {result.error_count > 0 && (
               <InlineNotice tone="warn">
                 <p className="font-semibold">{result.error_count} row{result.error_count === 1 ? '' : 's'} could not be imported:</p>

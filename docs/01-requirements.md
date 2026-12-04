@@ -54,6 +54,100 @@ This project lifts that module out into a standalone CRM for lead management.
 
 ## Out of scope (v1)
 
+Stated when v1 was planned:
+
 - Multi-user login and roles — the app still acts as one configured operator, as ai-marketing-os does.
+  *(Addressed in v2 below: login and roles come from WorkflowHub.)*
 - Sending email/SMS from the CRM, calendar sync, reminders by notification.
 - Running the AI scoring model itself — scores arrive with the lead from the system that triaged it.
+
+Also absent from v1, found in the post-release review:
+
+| Area | Not in v1 |
+|---|---|
+| Records | Separate contacts, companies and deals (company is a text field and value sits on the lead); products, quotes, invoices. |
+| Customisation | Custom fields, tags, saved views; more than one pipeline; editable stages (the six are fixed). |
+| Follow-up | A task list per lead (only one next action + due date); assignment rules such as round-robin; owner is free text, not a user. |
+| Bulk work | Bulk assign, bulk stage change, bulk delete; merging two existing leads by hand (merging happens only at intake). |
+| Channels | Gmail/Outlook sync, telephony, WhatsApp; a hosted web form (callers must build their own and post to intake). |
+| Integrations | Outbound webhooks on change; Zapier/Make connectors; file attachments. |
+| Reporting | Trends over time, source ROI, time-in-stage, forecasting — only the current-state dashboard exists. |
+| Reach | Mobile app, languages other than English, more than one currency per deployment; creating or switching organisations from the UI. |
+| Privacy (DPDP Act 2023, GDPR) | Consent records, per-person data export, erasure with an audit record, retention rules. |
+
+## v2 — WorkflowHub release
+
+The CRM will be hosted on **WorkflowHub** as an *application* (not a node), following the platform's
+*User Guide*, *Building an Application for WorkflowHub* and the *Platform SSO checklist*. It is built and
+uploaded only after the v2 development below is complete.
+
+| ID | Requirement |
+|---|---|
+| WH-1 | **Sign-in comes from the platform.** A user already signed in to WorkflowHub is signed in to the CRM automatically (`#sso_token` / `window.__wfhSso` → `POST /api/auth/platform-session`). Every token is verified server-side against `WFH_AUTH_SERVICE_URL/tokens/details`; any failure is fail-closed (401). The CRM stores no passwords. |
+| WH-2 | **Two roles: `user` and `admin`.** Who is who and what each may do is set out in the decisions below. |
+| WH-3 | **Every action is attributed to the signed-in person** (timeline, "qualified by", owner), replacing the single `.env` operator. |
+| WH-4 | `GET /api/auth/platform-config` answers `{"sso_enabled": true}` so the platform switches its gate on. |
+| WH-5 | Opened outside the platform, the CRM shows a sign-in form that checks the **platform** email + password (`WFH_AUTH_SERVICE_URL/users/login`). |
+| WH-6 | **Upload format:** `node.yaml` (key `crm-lead-management`, `entrypoint.port: 80`, no `path`) and a `docker-compose.yml` the platform accepts: user-facing service named `web`, every service built from a Dockerfile, container ports only, database publishes no port, named volume, healthchecks with `depends_on: service_healthy`, secrets via `env_file`, no folder mounts, no `networks`/`container_name`. |
+| WH-7 | The browser calls the API by relative URL only (`/api/...`); nothing hard-codes a host or port. |
+| WH-8 | Errors and start-up steps are printed to stdout so the platform's Logs tab shows them; tokens are never logged. |
+| WH-9 | A packaging script produces the upload zip without `node_modules`, `.git`, `dist`, `.venv` or local databases (platform limits: 10,000 files, 500 MB). |
+| WH-10 | Local development still works without the platform. |
+
+**Decisions (agreed 2026-12-04)**
+
+| Topic | Decision |
+|---|---|
+| Who is an admin | Email addresses listed in `CRM_ADMIN_EMAILS` (comma-separated, case-insensitive). Everyone else who signs in through the platform is a `user`. The role is recomputed on every request, so editing the list and restarting takes effect at once. The CRM keeps its own list because a platform token does not reliably say whether someone is an admin *of this app*. |
+| What a user sees | Only leads they created or that are assigned to them. Admins see every lead. A lead outside a user's view answers 404, never 403, so its existence is not revealed. |
+| Admin-only actions | Delete a lead; assign or reassign an owner; CSV import and export; change settings. A user's new lead is assigned to themselves. |
+| Leads arriving through intake | Arrive unassigned, so only admins see them until an admin assigns them. |
+| Duplicates a user cannot see | Adding a lead that matches someone else's is still refused (409), but the response does not reveal which lead it matched. |
+| Owner | Now a reference to a signed-in user, not free text. On upgrade, existing owner text is matched to a user by name or email; unmatched names are kept in the lead's notes. CSV import and the ai-marketing-os migration match the same way and report names they could not match. |
+| Agent access (AI-10) | `node.yaml` exposes listing, reading, adding leads and logging activity. Agents act as the person asking and see only what that person sees. Stage changes are not exposed: moving a lead stays a human decision. |
+| Development and upload | All development (v2, production basics, AI) is done in this repository first; the package is uploaded to WorkflowHub afterwards. |
+
+## Roadmap to production
+
+### Must fix before real users or real customer data
+
+| Gap | v1 today | Needed |
+|---|---|---|
+| Authentication | None — anyone reaching the port can read, export or delete every lead. | WH-1 – WH-5. **Done in v2.** |
+| Authorisation | One operator. | Roles and lead visibility (WH-2). **Done in v2.** |
+| Intake security | One shared token; blank means open. | Per-source keys, rotation, rate limiting. |
+| Transport | nginx on plain HTTP. | HTTPS (provided by WorkflowHub), security headers. **Headers done in v2.** |
+| Backups | Docker volume only. | Scheduled dumps and a tested restore. |
+| Observability | Plain logs, shallow `/health`. | Structured logs, error tracking, alerts. |
+| CI/CD | Tests run by hand. | Tests, type-check and image build on every push. |
+| Testing | 50 backend tests; no frontend, browser or load tests. | Browser tests of the main journeys; a load test at expected volume. |
+| Scale | Migrations at startup (unsafe with several replicas); intake and CSV import run inside the request; `LIKE` search. | Separate migration step, a job queue, full-text search. |
+| Personal data | Plain storage, no access log. | Audit log of views/exports, consent and erasure (see Privacy above). |
+
+### AI capabilities
+
+The rule stays: **the AI scores, a human qualifies.** Nothing the AI produces moves a lead or is sent to a
+customer without a person.
+
+| # | Capability |
+|---|---|
+| AI-1 | In-house scoring with an LLM: score + reason at creation, re-scored when new activity arrives. |
+| AI-2 | Calibration from the human decisions v1 already records: does the score predict qualification and conversion; tune `PROMOTE_THRESHOLD`; show accuracy over time. |
+| AI-3 | Lead summary and "what changed since last contact". |
+| AI-4 | Drafted follow-ups (email / WhatsApp, in the lead's language) that a person reviews and sends. |
+| AI-5 | Call transcription and summary, logged to the timeline. |
+| AI-6 | Plain-English questions over the pipeline, translated into the existing list filters (not raw SQL). |
+| AI-7 | Fuzzy duplicate detection (name variants, phone formats). |
+| AI-8 | Enrichment: company, role and size from the email domain or profile. |
+| AI-9 | Win/loss themes from the required lost / disqualified reasons. |
+| AI-10 | Agent access: expose selected endpoints to AI agents (WorkflowHub `api:` section / MCP). |
+| AI-11 | Guardrails for all of the above: record model and prompt per output, prompt-injection defence (lead messages are untrusted text), PII redaction before any provider call, per-organisation cost limits, an evaluation set, human approval before anything is sent. |
+
+**AI decisions (agreed 2026-12-04)**
+
+- **Model:** the self-hosted Ollama server at `http://192.168.0.84:11434`, model `gpt-oss:20b`. No paid or
+  external AI service; lead data never leaves the network. Configured as `LLM_BASE_URL` / `LLM_MODEL`.
+- **Run as background jobs.** A structured call took about 16 seconds when measured, so no request waits on
+  the model. Results are stored with the model name and prompt version (AI-11) and shown when ready.
+- **In scope:** AI-1, AI-2, AI-3, AI-4, AI-6, AI-7, AI-9, AI-11. AI-10 is done (see decisions above).
+- **Deferred:** AI-5 (call transcription) and AI-8 (enrichment).

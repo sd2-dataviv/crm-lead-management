@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
-import { Columns3, LayoutDashboard, Menu, Moon, Sun, Target, Users, X } from 'lucide-react'
+import { AlertTriangle, Columns3, LayoutDashboard, LogOut, Menu, Moon, ShieldCheck, Sun, Target, Users, X } from 'lucide-react'
 import { useAuth } from '../lib/auth'
 import { useTheme } from '../lib/theme'
 
@@ -11,7 +11,7 @@ const NAV = [
 ]
 
 export default function Layout() {
-  const { user, org } = useAuth()
+  const { user, org, session, isAdmin, logout } = useAuth()
   const { theme, toggle } = useTheme()
   const [open, setOpen] = useState(false)
   const location = useLocation()
@@ -60,9 +60,24 @@ export default function Layout() {
         </button>
       </div>
 
-      <div className="border-t border-hairline px-4 py-3">
-        <p className="truncate text-sm text-ink-900">{user?.full_name}</p>
-        <p className="truncate text-xs text-ink-500">{user?.email}</p>
+      <div className="flex items-center gap-2 border-t border-hairline px-4 py-3">
+        <div className="min-w-0 flex-1">
+          <p className="flex items-center gap-1.5 truncate text-sm text-ink-900">
+            <span className="truncate">{user?.full_name}</span>
+            {isAdmin && (
+              <span className="chip shrink-0 bg-brand-500/15 text-brand-700 dark:text-brand-300" title="CRM admin">
+                <ShieldCheck className="h-3 w-3" /> Admin
+              </span>
+            )}
+          </p>
+          <p className="truncate text-xs text-ink-500">{user?.email}</p>
+        </div>
+        {session?.auth_mode === 'platform' && (
+          <button onClick={logout} className="rounded-lg p-2 text-ink-500 hover:bg-ink-100 hover:text-ink-900"
+            title="Sign out of the CRM" aria-label="Sign out">
+            <LogOut className="h-4 w-4" />
+          </button>
+        )}
       </div>
     </div>
   )
@@ -88,6 +103,20 @@ export default function Layout() {
 
         <main className="min-w-0 flex-1 overflow-y-auto">
           <div className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6 lg:px-8">
+            {session && !session.admin_configured && (
+              <div role="status" className="mb-4 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-ink-700">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                <span>
+                  No CRM admin is set up yet, so nobody can assign, import, export or delete leads.
+                  Whoever runs this app should add admin emails to <code>CRM_ADMIN_EMAILS</code>.
+                </span>
+              </div>
+            )}
+            {session?.auth_mode === 'dev' && (
+              <div role="status" className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2 text-xs text-ink-600">
+                Development mode — no sign-in. Every action is recorded as {user?.full_name}.
+              </div>
+            )}
             <Outlet />
           </div>
         </main>

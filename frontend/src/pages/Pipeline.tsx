@@ -95,9 +95,9 @@ export default function Pipeline() {
                         <ScoreBar score={lead.score} />
                         {lead.value_estimate != null && <span className="nums text-caption font-semibold text-ink-700">{money(lead.value_estimate)}</span>}
                       </div>
-                      {(lead.owner || (lead.next_action_due && OPEN.includes(lead.status))) && (
+                      {(lead.owner_name || (lead.next_action_due && OPEN.includes(lead.status))) && (
                         <div className="mt-2 flex items-center justify-between gap-2">
-                          <span className="truncate text-caption text-ink-500">{lead.owner}</span>
+                          <span className="truncate text-caption text-ink-500">{lead.owner_name}</span>
                           {OPEN.includes(lead.status) && <DueChip date={lead.next_action_due} />}
                         </div>
                       )}

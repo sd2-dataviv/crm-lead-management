@@ -13,8 +13,8 @@ import logging
 from datetime import date, datetime, timedelta
 
 from pydantic import ValidationError
-from sqlalchemy import func
-from sqlalchemy.orm import Session
+from sqlalchemy import func, or_
+from sqlalchemy.orm import Query, Session
 
 from app.core.config import settings
 from app.db.base import utcnow
@@ -27,18 +27,64 @@ from app.models.enums import (
     LeadStatus,
 )
 from app.models.lead import Lead, LeadActivity
+from app.models.org import User
 from app.schemas.lead import IntakeItem, LeadCreate
 
 logger = logging.getLogger(__name__)
 
 #: Columns a PATCH may set to NULL; everything else treats null as "leave alone".
-NULLABLE_FIELDS = {"value_estimate", "next_action_due"}
+NULLABLE_FIELDS = {"value_estimate", "next_action_due", "owner_id"}
 
 FIELD_LABELS = {
     "next_action": "next action",
     "next_action_due": "due date",
     "value_estimate": "estimated value",
 }
+
+
+# ---------------------------------------------------------------- visibility
+def visibility(user: User):
+    """SQL condition for the leads `user` may see; None means all of them.
+
+    An admin sees everything. A user sees what they created or own, so leads
+    stay private even if the app is shared with people outside the team.
+    """
+    if user.is_admin:
+        return None
+    return or_(Lead.owner_id == user.id, Lead.created_by_id == user.id)
+
+
+def scoped(query: Query, organization_id: int, user: User) -> Query:
+    query = query.filter(Lead.organization_id == organization_id)
+    condition = visibility(user)
+    return query if condition is None else query.filter(condition)
+
+
+def can_see(user: User, lead: Lead) -> bool:
+    return user.is_admin or user.id in (lead.owner_id, lead.created_by_id)
+
+
+def resolve_owner(db: Session, organization_id: int, text: str) -> User | None:
+    """A user named by email or full name (case-insensitive), for imports.
+
+    Email wins. A name counts only when it identifies one person — preferring
+    people who have signed in through the platform — never a guess between two.
+    """
+    text = (text or "").strip().lower()
+    if not text:
+        return None
+    people = db.query(User).filter(User.organization_id == organization_id, User.is_active.is_(True))
+    by_email = people.filter(func.lower(User.email) == text).first()
+    if by_email:
+        return by_email
+    named = people.filter(func.lower(User.full_name) == text).all()
+    signed_in = [u for u in named if u.platform_id]
+    for candidates in (signed_in, named):
+        if len(candidates) == 1:
+            return candidates[0]
+        if candidates:
+            return None
+    return None
 
 
 # ------------------------------------------------------------------ timeline
@@ -127,9 +173,11 @@ def update_lead(db: Session, lead: Lead, changes: dict, *, actor_label: str) -> 
 
     if changed:
         parts = []
-        if "owner" in changed:
-            parts.append(f"Assigned to {lead.owner}." if lead.owner else "Unassigned.")
-        rest = [FIELD_LABELS.get(f, f) for f in changed if f != "owner"]
+        if "owner_id" in changed:
+            db.flush()
+            db.expire(lead, ["owner"])
+            parts.append(f"Assigned to {lead.owner_name}." if lead.owner_id else "Unassigned.")
+        rest = [FIELD_LABELS.get(f, f) for f in changed if f != "owner_id"]
         if rest:
             parts.append(f"Updated {', '.join(rest)}.")
         log(db, lead, ActivityKind.UPDATED, " ".join(parts), actor_label=actor_label,
@@ -278,16 +326,22 @@ def intake(
 
 # -------------------------------------------------------------------- import
 def import_rows(
-    db: Session, organization_id: int, rows: list[dict], *, actor_label: str
+    db: Session, organization_id: int, rows: list[dict], *, actor: User
 ) -> dict:
-    """Create leads from parsed spreadsheet rows. Bad rows are reported, not fatal."""
+    """Create leads from parsed spreadsheet rows. Bad rows are reported, not fatal.
+
+    An `owner` cell is matched to a user by email or name; an unknown name
+    leaves the lead unassigned and is reported.
+    """
     created = duplicates = 0
     errors: list[dict] = []
+    unknown_owners: set[str] = set()
 
     for number, row in enumerate(rows, start=2):  # row 1 is the header
         if not any(str(v).strip() for v in row.values()):
             continue
         data = dict(row)
+        owner_text = str(data.pop("owner", "") or "").strip()
         data.setdefault("source", LeadSource.IMPORT)
         if not data.get("name"):
             data["name"] = data.get("email") or data.get("handle") or ""
@@ -303,23 +357,36 @@ def import_rows(
                           handle=payload.handle, platform=payload.platform):
             duplicates += 1
             continue
-        create_lead(db, organization_id, payload.model_dump(), actor_label=actor_label,
+        fields = payload.model_dump()
+        fields["created_by_id"] = actor.id
+        if owner_text:
+            owner = resolve_owner(db, organization_id, owner_text)
+            if owner is None:
+                unknown_owners.add(owner_text)
+            fields["owner_id"] = owner.id if owner else None
+        create_lead(db, organization_id, fields, actor_label=actor.label,
                     origin="Imported from a spreadsheet.", commit=False)
         created += 1
 
     db.commit()
     return {"created": created, "skipped_duplicates": duplicates, "errors": errors[:50],
-            "error_count": len(errors)}
+            "error_count": len(errors), "unknown_owners": sorted(unknown_owners)[:50]}
 
 
 # ----------------------------------------------------------------- reporting
-def summary(db: Session, organization_id: int, today: date | None = None) -> dict:
-    """Funnel counts plus the numbers a sales lead actually asks for."""
+def summary(db: Session, organization_id: int, user: User, today: date | None = None) -> dict:
+    """Funnel counts plus the numbers a sales lead actually asks for.
+
+    Computed over the leads `user` can see, so a user's dashboard is theirs.
+    """
     today = today or date.today()
-    scoped = Lead.organization_id == organization_id
+    conditions = [Lead.organization_id == organization_id]
+    if (seen := visibility(user)) is not None:
+        conditions.append(seen)
+    where = conditions[0] if len(conditions) == 1 else (conditions[0] & conditions[1])
 
     def grouped(column) -> dict[str, int]:
-        rows = db.query(column, func.count(Lead.id)).filter(scoped).group_by(column).all()
+        rows = db.query(column, func.count(Lead.id)).filter(where).group_by(column).all()
         return {key: int(count) for key, count in rows}
 
     by_status = grouped(Lead.status)
@@ -337,15 +404,23 @@ def summary(db: Session, organization_id: int, today: date | None = None) -> dic
     def value_of(statuses) -> float:
         amount = (
             db.query(func.coalesce(func.sum(Lead.value_estimate), 0.0))
-            .filter(scoped, Lead.status.in_(list(statuses)))
+            .filter(where, Lead.status.in_(list(statuses)))
             .scalar()
         )
         return round(float(amount or 0.0), 2)
 
-    open_leads = db.query(func.count(Lead.id)).filter(scoped, Lead.status.in_(list(OPEN_STATUSES)))
-    average_score = db.query(func.coalesce(func.avg(Lead.score), 0.0)).filter(scoped).scalar() or 0.0
+    open_leads = db.query(func.count(Lead.id)).filter(where, Lead.status.in_(list(OPEN_STATUSES)))
+    average_score = db.query(func.coalesce(func.avg(Lead.score), 0.0)).filter(where).scalar() or 0.0
 
-    by_owner = grouped(Lead.owner)
+    by_owner = {
+        (name or email or "Unassigned") if owner_id else "Unassigned": int(count)
+        for owner_id, name, email, count in db.query(
+            Lead.owner_id, User.full_name, User.email, func.count(Lead.id)
+        )
+        .outerjoin(User, User.id == Lead.owner_id)
+        .filter(where)
+        .group_by(Lead.owner_id, User.full_name, User.email)
+    }
 
     return {
         "total": total,
@@ -368,7 +443,7 @@ def summary(db: Session, organization_id: int, today: date | None = None) -> dic
         "average_score": round(float(average_score), 1),
         "followups_overdue": int(open_leads.filter(Lead.next_action_due < today).scalar() or 0),
         "followups_today": int(open_leads.filter(Lead.next_action_due == today).scalar() or 0),
-        "unassigned_open": int(open_leads.filter(Lead.owner == "").scalar() or 0),
+        "unassigned_open": int(open_leads.filter(Lead.owner_id.is_(None)).scalar() or 0),
         "today": today.isoformat(),
     }
 
@@ -385,14 +460,14 @@ def due_window(due: str, today: date) -> tuple:
     return tuple(conditions)
 
 
-def board(db: Session, organization_id: int, per_column: int) -> dict:
+def board(db: Session, organization_id: int, user: User, per_column: int) -> dict:
     """The pipeline view: each stage's count, value and best-scoring leads."""
-    scoped = Lead.organization_id == organization_id
     totals = {
         status: (int(count), float(value or 0.0))
-        for status, count, value in db.query(
-            Lead.status, func.count(Lead.id), func.sum(Lead.value_estimate)
-        ).filter(scoped).group_by(Lead.status)
+        for status, count, value in scoped(
+            db.query(Lead.status, func.count(Lead.id), func.sum(Lead.value_estimate)),
+            organization_id, user,
+        ).group_by(Lead.status)
     }
     columns = {}
     for status in LeadStatus:
@@ -400,8 +475,8 @@ def board(db: Session, organization_id: int, per_column: int) -> dict:
         columns[status.value] = {
             "total": count,
             "value": round(value, 2),
-            "items": db.query(Lead)
-            .filter(scoped, Lead.status == status)
+            "items": scoped(db.query(Lead), organization_id, user)
+            .filter(Lead.status == status)
             .order_by(Lead.score.desc(), Lead.id.desc())
             .limit(per_column)
             .all(),

@@ -5,6 +5,8 @@
  * "what actually went wrong" message instead of inventing its own handling.
  */
 
+import { signIn, storedToken } from './platformAuth'
+
 export const BASE = import.meta.env.VITE_API_URL ?? '/api/v1'
 
 export class ApiError extends Error {
@@ -26,20 +28,42 @@ export class ApiError extends Error {
 
 type Options = { method?: string; body?: unknown; form?: FormData; signal?: AbortSignal }
 
-async function request<T>(path: string, opts: Options = {}): Promise<T> {
+/** Paths under /api/auth are absolute; everything else is relative to BASE. */
+const url = (path: string) => (path.startsWith('/api/') ? path : `${BASE}${path}`)
+
+function headers(json: boolean): Record<string, string> {
+  const h: Record<string, string> = {}
+  // A FormData body must set its own multipart boundary header.
+  if (json) h['Content-Type'] = 'application/json'
+  const token = storedToken()
+  if (token) h.Authorization = `Bearer ${token}`
+  return h
+}
+
+/** fetch() with the session token. After a 401 it re-signs in once and retries. */
+async function send(path: string, init: RequestInit & { json?: boolean }): Promise<Response> {
+  const go = () => fetch(url(path), { ...init, headers: headers(init.json ?? false) })
   let res: Response
   try {
-    res = await fetch(`${BASE}${path}`, {
-      method: opts.method ?? 'GET',
-      signal: opts.signal,
-      // A FormData body must set its own multipart boundary header.
-      headers: opts.form ? undefined : { 'Content-Type': 'application/json' },
-      body: opts.form ?? (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
-    })
+    res = await go()
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      // Expired or replaced token: pick up the platform's current one, once.
+      if ((await signIn({ force: true })) === 'ready' && storedToken()) res = await go()
+    }
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e
     throw new ApiError('Cannot reach the API. Is the backend running?', 0)
   }
+  return res
+}
+
+async function request<T>(path: string, opts: Options = {}): Promise<T> {
+  const res = await send(path, {
+    method: opts.method ?? 'GET',
+    signal: opts.signal,
+    json: !opts.form,
+    body: opts.form ?? (opts.body !== undefined ? JSON.stringify(opts.body) : undefined),
+  })
 
   if (res.status === 204) return undefined as T
 
@@ -81,18 +105,52 @@ export const api = {
     form.append('file', file)
     return request<T>(p, { method: 'POST', form })
   },
+  /** Fetch a file with the session token and hand it to the browser to save.
+   *  A plain link cannot carry the Authorization header. */
+  download: async (p: string, fallbackName: string) => {
+    const res = await send(p, { method: 'GET' })
+    if (!res.ok) {
+      const data = await res.json().catch(() => null)
+      throw new ApiError(typeof data?.detail === 'string' ? data.detail : `Download failed (${res.status})`, res.status)
+    }
+    const name = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') ?? '')?.[1] ?? fallbackName
+    const href = URL.createObjectURL(await res.blob())
+    const a = Object.assign(document.createElement('a'), { href, download: name })
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(href), 1000)
+  },
 }
 
 /* ------------------------------------------------------------------ types */
+export type Role = 'admin' | 'user'
+
 export interface User {
   id: number
-  email: string
+  email: string | null
   full_name: string
-  role: string
+  role: Role
   organization_id: number
 }
 export interface Organization { id: number; name: string; slug: string }
-export interface SessionInfo { user: User; organization: Organization }
+export interface SessionInfo {
+  user: User
+  organization: Organization
+  auth_mode: 'platform' | 'dev'
+  /** False when CRM_ADMIN_EMAILS is empty — nobody can assign or delete. */
+  admin_configured: boolean
+}
+
+/** A person who can own leads (admin-only list). */
+export interface Person {
+  id: number
+  full_name: string
+  email: string | null
+  role: Role
+  is_active: boolean
+  last_seen_at: string | null
+}
 
 export type LeadStatus = 'new' | 'qualified' | 'contacted' | 'converted' | 'disqualified' | 'lost'
 
@@ -117,7 +175,9 @@ export interface Lead {
   disqualified_reason: string
   lost_reason: string
   converted_at: string | null
-  owner: string
+  owner_id: number | null
+  owner_name: string
+  created_by_id: number | null
   notes: string
   next_action: string
   next_action_due: string | null
@@ -171,4 +231,5 @@ export interface ImportResult {
   errors: { row: number; error: string }[]
   error_count: number
   ignored_columns: string[]
+  unknown_owners: string[]
 }

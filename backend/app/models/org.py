@@ -1,4 +1,6 @@
-from sqlalchemy import Boolean, ForeignKey, String
+from datetime import datetime
+
+from sqlalchemy import Boolean, DateTime, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, IdMixin, TimestampMixin
@@ -15,12 +17,30 @@ class Organization(Base, IdMixin, TimestampMixin):
 
 
 class User(Base, IdMixin, TimestampMixin):
+    """A person who has signed in at least once.
+
+    Created on first sign-in from the platform's answer about their token;
+    `platform_id` is WorkflowHub's user id (`sub`) and is the join key. The CRM
+    never stores a password.
+    """
+
     __tablename__ = "users"
 
     organization_id: Mapped[int] = mapped_column(
         ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
     )
-    email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True, index=True)
+    platform_id: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True, index=True)
+    email: Mapped[str | None] = mapped_column(String(320), nullable=True, unique=True, index=True)
     full_name: Mapped[str] = mapped_column(String(200), default="", nullable=False)
-    role: Mapped[str] = mapped_column(String(32), default=UserRole.OWNER, nullable=False)
+    role: Mapped[str] = mapped_column(String(32), default=UserRole.USER, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == UserRole.ADMIN
+
+    @property
+    def label(self) -> str:
+        """How this person is named on timelines."""
+        return self.full_name or self.email or f"User {self.id}"

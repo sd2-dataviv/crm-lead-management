@@ -23,7 +23,7 @@ from app.services import leads_service
 
 TEXT_LIMITS = {
     "name": 200, "handle": 200, "email": 320, "phone": 60, "location": 200,
-    "platform": 32, "interest": 300, "qualified_by": 200, "owner": 200, "next_action": 300,
+    "platform": 32, "interest": 300, "qualified_by": 200, "next_action": 300,
 }
 
 
@@ -57,6 +57,7 @@ def import_database(db: Session, organization_id: int, path: str | Path) -> dict
         )
     }
     created = skipped = 0
+    unknown_owners: set[str] = set()
     for row in rows:
         record = dict(row)
         ref = f"marketing-os:lead:{record['id']}"
@@ -74,6 +75,13 @@ def import_database(db: Session, organization_id: int, path: str | Path) -> dict
                 analysis = {}
 
         text = {f: (record.get(f) or "")[:limit] for f, limit in TEXT_LIMITS.items()}
+        # ai-marketing-os stored the owner as a name; match it to a CRM user.
+        owner_text = (record.get("owner") or "").strip()
+        owner = leads_service.resolve_owner(db, organization_id, owner_text)
+        notes = record.get("notes") or ""
+        if owner_text and owner is None:
+            unknown_owners.add(owner_text)
+            notes = f"{notes} | Owner in ai-marketing-os: {owner_text}" if notes else                 f"Owner in ai-marketing-os: {owner_text}"
         lead = Lead(
             organization_id=organization_id,
             external_ref=ref,
@@ -85,7 +93,8 @@ def import_database(db: Session, organization_id: int, path: str | Path) -> dict
             score_reason=record.get("score_reason") or "",
             qualified_at=_when(record.get("qualified_at")),
             disqualified_reason=record.get("disqualified_reason") or "",
-            notes=record.get("notes") or "",
+            notes=notes,
+            owner_id=owner.id if owner else None,
             last_contacted_at=_when(record.get("last_contacted_at")),
             value_estimate=record.get("value_estimate"),
             ai_analysis=analysis if isinstance(analysis, dict) else {},
@@ -102,4 +111,5 @@ def import_database(db: Session, organization_id: int, path: str | Path) -> dict
         created += 1
 
     db.commit()
-    return {"found": len(rows), "created": created, "already_imported": skipped}
+    return {"found": len(rows), "created": created, "already_imported": skipped,
+            "unmatched_owners": sorted(unknown_owners)}

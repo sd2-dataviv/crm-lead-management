@@ -4,8 +4,14 @@ from enum import StrEnum
 
 
 class UserRole(StrEnum):
-    OWNER = "owner"
-    MEMBER = "member"
+    """Decided on every sign-in from CRM_ADMIN_EMAILS, not stored as a grant.
+
+    ADMIN sees every lead and may delete, assign, import, export and change
+    settings. USER sees the leads they created or that are assigned to them.
+    """
+
+    ADMIN = "admin"
+    USER = "user"
 
 
 class LeadStatus(StrEnum):

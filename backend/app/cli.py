@@ -15,7 +15,7 @@ from app.main import run_pending_migrations
 from app.models.lead import Lead
 from app.schemas.lead import IntakeItem
 from app.services import leads_service, marketing_os_import
-from app.services.identity import env_user, label
+from app.services.identity import dev_user, label, organization
 
 DEMO_SIGNALS = [
     dict(name="Priya Nair", handle="priya.designs", platform="instagram", kind="message", score=88,
@@ -45,8 +45,8 @@ def seed_demo() -> dict:
     """A small, realistic funnel to click around in. Safe to run twice."""
     db = SessionLocal()
     try:
-        user = env_user(db)
-        db.commit()
+        # Demo data is assigned to the BOOTSTRAP_EMAIL operator.
+        user = dev_user(db)
         org_id, me = user.organization_id, label(user)
         items = [IntakeItem(external_ref=f"demo:{i}", **signal) for i, signal in enumerate(DEMO_SIGNALS)]
         result = leads_service.intake(db, org_id, items, actor_label="demo intake")
@@ -57,13 +57,13 @@ def seed_demo() -> dict:
             return db.query(Lead).filter(Lead.organization_id == org_id, Lead.external_ref == f"demo:{n}").one()
 
         today = date.today()
-        leads_service.update_lead(db, lead(0), {"owner": me, "value_estimate": 45000, "next_action": "Send fee structure and EMI plan", "next_action_due": today}, actor_label=me)
+        leads_service.update_lead(db, lead(0), {"owner_id": user.id, "value_estimate": 45000, "next_action": "Send fee structure and EMI plan", "next_action_due": today}, actor_label=me)
         leads_service.set_status(db, lead(0), "qualified", actor_label=me)
-        leads_service.update_lead(db, lead(1), {"owner": me, "value_estimate": 600000, "next_action": "Share corporate proposal", "next_action_due": today - timedelta(days=2)}, actor_label=me)
+        leads_service.update_lead(db, lead(1), {"owner_id": user.id, "value_estimate": 600000, "next_action": "Share corporate proposal", "next_action_due": today - timedelta(days=2)}, actor_label=me)
         leads_service.set_status(db, lead(1), "qualified", actor_label=me)
         leads_service.add_activity(db, lead(1), "call", "Spoke to Rahul — wants a proposal covering SQL and Power BI.", actor_label=me)
         leads_service.set_status(db, lead(1), "contacted", actor_label=me)
-        leads_service.update_lead(db, lead(3), {"owner": me, "value_estimate": 80000}, actor_label=me)
+        leads_service.update_lead(db, lead(3), {"owner_id": user.id, "value_estimate": 80000}, actor_label=me)
         leads_service.set_status(db, lead(3), "qualified", actor_label=me)
         leads_service.set_status(db, lead(3), "contacted", actor_label=me)
         leads_service.set_status(db, lead(3), "converted", actor_label=me)
@@ -92,9 +92,9 @@ def main() -> None:
 
     db = SessionLocal()
     try:
-        user = env_user(db)
+        org = organization(db)
         db.commit()
-        print(marketing_os_import.import_database(db, user.organization_id, args.path))
+        print(marketing_os_import.import_database(db, org.id, args.path))
     except (FileNotFoundError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
     finally:

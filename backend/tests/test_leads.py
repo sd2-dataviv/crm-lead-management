@@ -2,6 +2,8 @@ from datetime import date, timedelta
 
 import pytest
 
+from tests.conftest import USER
+
 API = "/api/v1/leads"
 
 
@@ -116,14 +118,16 @@ def test_converted_at_is_cleared_if_the_deal_falls_through(client, make):
 
 
 # ------------------------------------------------------------------- update
-def test_update_changes_only_what_was_sent_and_logs_it(client, make):
+def test_update_changes_only_what_was_sent_and_logs_it(client, make, user_id):
+    riya = user_id(USER)
     lead = make(email="a@example.com", phone="123")
     due = (date.today() + timedelta(days=2)).isoformat()
-    updated = client.patch(f"{API}/{lead['id']}", json={"owner": "Priya", "next_action_due": due}).json()
-    assert updated["owner"] == "Priya" and updated["next_action_due"] == due
+    updated = client.patch(f"{API}/{lead['id']}", json={"owner_id": riya, "next_action_due": due}).json()
+    assert updated["owner_id"] == riya and updated["owner_name"] == "Riya Rep"
+    assert updated["next_action_due"] == due
     assert updated["email"] == "a@example.com" and updated["phone"] == "123"
     assert updated["activities"][0]["kind"] == "updated"
-    assert "Assigned to Priya." in updated["activities"][0]["body"]
+    assert "Assigned to Riya Rep." in updated["activities"][0]["body"]
 
 
 def test_update_null_clears_nullable_fields_and_is_ignored_elsewhere(client, make):
@@ -135,9 +139,10 @@ def test_update_null_clears_nullable_fields_and_is_ignored_elsewhere(client, mak
     assert updated["name"] == "Asha Verma"
 
 
-def test_noop_update_adds_nothing_to_the_timeline(client, make):
-    lead = make(owner="Priya")
-    updated = client.patch(f"{API}/{lead['id']}", json={"owner": "Priya"}).json()
+def test_noop_update_adds_nothing_to_the_timeline(client, make, user_id):
+    riya = user_id(USER)
+    lead = make(owner_id=riya)
+    updated = client.patch(f"{API}/{lead['id']}", json={"owner_id": riya}).json()
     assert len(updated["activities"]) == 1
 
 
@@ -169,7 +174,7 @@ def test_activity_validation(client, make):
 # --------------------------------------------------------------- not found
 def test_missing_lead_is_404_everywhere(client):
     assert client.get(f"{API}/999").status_code == 404
-    assert client.patch(f"{API}/999", json={"owner": "x"}).status_code == 404
+    assert client.patch(f"{API}/999", json={"name": "x"}).status_code == 404
     assert move(client, 999, "qualified").status_code == 404
     assert client.post(f"{API}/999/activities", json={"body": "x"}).status_code == 404
     assert client.delete(f"{API}/999").status_code == 404
@@ -208,8 +213,9 @@ def test_delete_removes_the_lead_and_its_timeline(client, make, db):
 
 
 # --------------------------------------------------------------------- list
-def test_list_filters_search_and_paging(client, make):
-    make(name="Asha", platform="instagram", score=90, owner="Priya", company="Acme")
+def test_list_filters_search_and_paging(client, make, user_id):
+    riya = user_id(USER)
+    make(name="Asha", platform="instagram", score=90, owner_id=riya, company="Acme")
     make(name="Bala", platform="facebook", score=40, email="bala@corp.example")
     c = make(name="Chitra", platform="instagram", score=70, message="50% discount?")
     move(client, c["id"], "qualified")
@@ -219,7 +225,7 @@ def test_list_filters_search_and_paging(client, make):
     assert names("?status=qualified") == ["Chitra"]
     assert names("?platform=instagram") == ["Asha", "Chitra"]
     assert names("?min_score=70") == ["Asha", "Chitra"]
-    assert names("?owner=Priya") == ["Asha"]
+    assert names(f"?owner_id={riya}") == ["Asha"]
     assert names("?unassigned=true") == ["Chitra", "Bala"]
     assert names("?search=acme") == ["Asha"]
     assert names("?search=CORP.example") == ["Bala"]
@@ -273,10 +279,11 @@ def test_summary_on_an_empty_funnel_reports_not_yet_rather_than_zero(client):
     assert s["open_pipeline_value"] == 0 and s["average_score"] == 0
 
 
-def test_summary_counts_rates_and_values(client, make):
+def test_summary_counts_rates_and_values(client, make, user_id):
     today = date(2026, 6, 15)
+    riya = user_id(USER)
     make(name="New1", value_estimate=100, score=50, next_action_due="2026-06-10")
-    make(name="New2", score=50, owner="Priya", next_action_due="2026-06-15")
+    make(name="New2", score=50, owner_id=riya, next_action_due="2026-06-15")
     q = make(name="Q", value_estimate=200, score=80)
     c = make(name="C", value_estimate=400, score=80)
     w = make(name="Won", value_estimate=1000, score=90)
@@ -299,7 +306,7 @@ def test_summary_counts_rates_and_values(client, make):
     assert s["average_score"] == 60.0
     assert s["followups_overdue"] == 1 and s["followups_today"] == 1  # the lost lead's date is ignored
     assert s["unassigned_open"] == 3
-    assert s["by_owner"]["Priya"] == 1
+    assert s["by_owner"]["Riya Rep"] == 1
 
 
 def test_board_groups_by_stage_with_totals(client, make):

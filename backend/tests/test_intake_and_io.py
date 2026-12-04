@@ -193,7 +193,7 @@ def marketing_os_db(tmp_path):
              "Aman", "2026-08-20 10:00:00.000000", "", "Aman", "Call Monday", 45000.0,
              '{"intent": "pricing"}', "2026-08-13 09:30:00.000000"),
             (9, "Spammer", "spam", "facebook", "comment", "Buy followers", "disqualified", 3.0, "",
-             "Aman", "2026-08-21 10:00:00", "Spam", "", "", None, "{}", "2026-08-14 09:30:00"),
+             "Aman", "2026-08-21 10:00:00", "Spam", "test operator", "", None, "{}", "2026-08-14 09:30:00"),
         ],
     )
     con.commit()
@@ -202,12 +202,14 @@ def marketing_os_db(tmp_path):
 
 
 def test_marketing_os_leads_migrate_with_their_funnel_state(client, db, marketing_os_db):
-    from app.models.org import User
     from app.services.marketing_os_import import import_database
 
-    org_id = db.query(User).first().organization_id
-    assert import_database(db, org_id, marketing_os_db) == {"found": 2, "created": 2, "already_imported": 0}
-    assert import_database(db, org_id, marketing_os_db) == {"found": 2, "created": 0, "already_imported": 2}
+    me = client.get("/api/auth/me").json()
+    org_id = me["organization"]["id"]
+    assert import_database(db, org_id, marketing_os_db) == {
+        "found": 2, "created": 2, "already_imported": 0, "unmatched_owners": ["Aman"]}
+    assert import_database(db, org_id, marketing_os_db) == {
+        "found": 2, "created": 0, "already_imported": 2, "unmatched_owners": []}
 
     by_name = {l["name"]: l for l in leads(client)}
     priya = by_name["Priya"]
@@ -216,6 +218,10 @@ def test_marketing_os_leads_migrate_with_their_funnel_state(client, db, marketin
     assert priya["created_at"].startswith("2026-08-13T09:30")
     assert priya["value_estimate"] == 45000 and priya["external_ref"] == "marketing-os:lead:7"
     assert by_name["Spammer"]["disqualified_reason"] == "Spam"
+    # An owner that names a CRM user (case-insensitively) is assigned to them;
+    # one that does not is kept in the notes rather than lost.
+    assert by_name["Spammer"]["owner_id"] == me["user"]["id"]
+    assert priya["owner_id"] is None and priya["notes"] == "Call Monday | Owner in ai-marketing-os: Aman"
 
 
 def test_marketing_os_import_explains_a_wrong_file(db, tmp_path):
@@ -232,9 +238,10 @@ def test_marketing_os_import_explains_a_wrong_file(db, tmp_path):
 # ------------------------------------------------------------------- system
 def test_health_and_identity(client):
     assert client.get("/health").json()["status"] == "ok"
-    me = client.get("/api/v1/auth/me").json()
-    assert me["user"]["email"] == "tester@example.com" and me["user"]["full_name"] == "Test Operator"
-    assert me["organization"]["slug"] == "default"
+    me = client.get("/api/auth/me").json()
+    assert me["user"]["email"] == "admin@example.com" and me["user"]["full_name"] == "Test Operator"
+    assert me["user"]["role"] == "admin" and me["organization"]["slug"] == "default"
+    assert me["auth_mode"] == "platform" and me["admin_configured"] is True
 
 
 def test_models_and_migrations_agree(client):

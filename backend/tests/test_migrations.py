@@ -1,0 +1,61 @@
+"""Schema migrations applied to data written by an older version.
+
+Alembic runs in a subprocess against its own SQLite file, because the app's
+engine is bound to the test database at import time.
+"""
+
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+BACKEND = Path(__file__).resolve().parents[1]
+
+
+def alembic(db: Path, *args: str) -> None:
+    env = {**os.environ, "DATABASE_URL": f"sqlite:///{db.as_posix()}", "DB_HOST": ""}
+    subprocess.run([sys.executable, "-m", "alembic", *args], cwd=BACKEND, env=env, check=True,
+                   capture_output=True)
+
+
+def test_v1_owner_names_become_users_or_notes(tmp_path):
+    db = tmp_path / "v1.db"
+    alembic(db, "upgrade", "0001")
+    con = sqlite3.connect(db)
+    con.execute("INSERT INTO organizations (id, name, slug, created_at, updated_at) "
+                "VALUES (1, 'Org', 'default', '2026-01-01', '2026-01-01')")
+    con.execute("INSERT INTO users (id, organization_id, email, full_name, role, is_active, created_at, updated_at) "
+                "VALUES (1, 1, 'aman@example.com', 'Aman Kumar', 'owner', 1, '2026-01-01', '2026-01-01')")
+    lead = ("INSERT INTO leads (organization_id, name, handle, email, phone, company, location, platform, source, "
+            "message, interest, status, score, score_reason, qualified_by, disqualified_reason, lost_reason, owner, "
+            "notes, next_action, ai_analysis, created_at, updated_at) VALUES "
+            "(1, ?, '', '', '', '', '', '', 'manual', '', '', 'new', 0, '', '', '', '', ?, ?, '', '{}', "
+            "'2026-01-01', '2026-01-01')")
+    con.executemany(lead, [
+        ("By name", "aman kumar", ""),
+        ("By email", "AMAN@example.com", ""),
+        ("Unknown", "Priya", "Call back"),
+        ("Nobody", "", ""),
+    ])
+    con.commit()
+    con.close()
+
+    alembic(db, "upgrade", "head")
+    con = sqlite3.connect(db)
+    rows = {name: (owner_id, notes) for name, owner_id, notes in
+            con.execute("SELECT name, owner_id, notes FROM leads")}
+    role = con.execute("SELECT role FROM users WHERE id = 1").fetchone()[0]
+    con.close()
+
+    assert rows["By name"] == (1, "") and rows["By email"] == (1, "")
+    assert rows["Unknown"] == (None, "Call back | Owner before v2: Priya")
+    assert rows["Nobody"] == (None, "")
+    assert role == "admin"  # v1's single operator administered everything
+
+    # And back down again, owners restored as names.
+    alembic(db, "downgrade", "0001")
+    con = sqlite3.connect(db)
+    owners = dict(con.execute("SELECT name, owner FROM leads"))
+    con.close()
+    assert owners["By name"] == "Aman Kumar" and owners["Nobody"] == ""

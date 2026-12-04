@@ -9,6 +9,7 @@ from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.platform_auth import router as auth_router
 from app.api.v1 import api_router
 from app.core.config import settings
 
@@ -38,6 +39,15 @@ def run_pending_migrations() -> None:
 async def lifespan(app: FastAPI):
     logger.info("Starting %s", settings.APP_NAME)
     run_pending_migrations()
+    if settings.AUTH_MODE == "dev":
+        logger.warning(
+            "AUTH_MODE=dev — NO SIGN-IN. Every request acts as %s (%s). Never deploy like this.",
+            settings.BOOTSTRAP_EMAIL or "owner@localhost", settings.DEV_ROLE,
+        )
+    else:
+        logger.info("Sign-in via WorkflowHub at %s", settings.WFH_AUTH_SERVICE_URL)
+        if not settings.admin_emails:
+            logger.warning("CRM_ADMIN_EMAILS is empty — nobody can assign, delete, import or export.")
     if not settings.INTAKE_TOKEN:
         logger.warning("INTAKE_TOKEN is not set — the intake endpoint accepts unauthenticated posts.")
     yield
@@ -64,4 +74,6 @@ def health():
     return {"status": "ok", "app": settings.APP_NAME}
 
 
+# /api/auth/* — where WorkflowHub looks for platform-config and its helper posts.
+app.include_router(auth_router, prefix="/api")
 app.include_router(api_router, prefix=settings.API_V1_PREFIX)

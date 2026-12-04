@@ -18,6 +18,12 @@ end in "@dummy.example" — so they can be removed again:
     python scripts/dummy_data.py --remove   # only remove dummy leads
 
 Standard library only. The intake token is read from INTAKE_TOKEN or ../.env.
+
+Sign-in: against a stack in dev mode (the local default) nothing is needed.
+Against platform sign-in, pass an ADMIN's WorkflowHub token with --token (or
+CRM_TOKEN) — loading, assigning, exporting and removing are admin actions.
+Leads are assigned to the signed-in person or left unassigned: v2 owners are
+real users, and other people appear only once they have signed in.
 """
 
 from __future__ import annotations
@@ -57,15 +63,16 @@ HOT = ["What's the fee for the {i}? Is EMI available?", "Can someone call me abo
 WARM = ["Is the {i} still running in January?", "How long is the {i}?", "Do you have reviews from the {i}?",
         "Interested in the {i}, sending the link to my manager."]
 COLD = ["Nice post!", "Loved this reel 🔥", "Following for more", "Great content as always", "First!"]
-OWNERS = ["Neha", "Arjun", "Kavya", ""]
 LOST_REASONS = ["Chose a competitor", "Budget cut this quarter", "Went quiet after the proposal", "Timing — will revisit next year"]
 DQ_REASONS = ["Student looking for a free seat only", "Spam / follower-selling", "Outside our service area", "Wants a job, not a course"]
 
 
 # ---------------------------------------------------------------------- http
 class Api:
-    def __init__(self, base: str, token: str):
-        self.base, self.token = base.rstrip("/"), token
+    def __init__(self, base: str, token: str, session: str = ""):
+        self.base, self.token, self.session = base.rstrip("/"), token, session
+        # /api/auth/... lives beside /api/v1, not under it.
+        self.origin = self.base.rsplit("/api/", 1)[0]
 
     def call(self, method: str, path: str, body=None, *, expect=(200, 201, 204), raw=False, headers=None):
         data, hdrs = None, dict(headers or {})
@@ -76,7 +83,10 @@ class Api:
             hdrs["Content-Type"] = "application/json"
         if path.startswith("/intake"):
             hdrs["X-Intake-Token"] = self.token
-        req = urllib.request.Request(self.base + path, data=data, method=method, headers=hdrs)
+        if self.session:
+            hdrs["Authorization"] = f"Bearer {self.session}"
+        url = (self.origin if path.startswith("/api/") else self.base) + path
+        req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
         try:
             with urllib.request.urlopen(req, timeout=30) as res:
                 status, payload = res.status, res.read()
@@ -150,9 +160,14 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--reset", action="store_true", help="remove existing dummy leads first")
     parser.add_argument("--remove", action="store_true", help="only remove dummy leads, then exit")
+    parser.add_argument("--token", default=os.environ.get("CRM_TOKEN", ""),
+                        help="an admin's WorkflowHub token, when the stack uses platform sign-in")
     args = parser.parse_args()
 
-    api = Api(args.base, read_token())
+    api = Api(args.base, read_token(), args.token)
+    me = api.get("/api/auth/me")["user"]
+    if me["role"] != "admin":
+        sys.exit(f"Signed in as {me['full_name']} ({me['role']}). Loading dummy data needs an admin.")
     rng = random.Random(args.seed)
     check = Checks()
 
@@ -262,7 +277,7 @@ def main() -> None:
         value = rng.choice([None, 15000, 25000, 40000, 60000, 90000, 150000, 400000])
         offset = rng.choice([-6, -2, -1, 0, 0, 1, 3, 6, 12, None])
         due = (today + timedelta(days=offset)).isoformat() if offset is not None else None
-        patch = {"owner": rng.choice(OWNERS), "value_estimate": value, "next_action_due": due,
+        patch = {"owner_id": rng.choice([me["id"], me["id"], None]), "value_estimate": value, "next_action_due": due,
                  "next_action": rng.choice(["Send fee structure", "Share proposal", "Book demo class",
                                             "Call back after 6pm", "Email brochure"]) if due else ""}
         api.call("PATCH", f"/leads/{lid}", patch)

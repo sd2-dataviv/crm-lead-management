@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { ArrowDown, ArrowUp, Download, Plus, Search, Upload, Users, X } from 'lucide-react'
-import { BASE, type LeadPage, type Summary } from '../lib/api'
+import { api, type LeadPage, type Summary } from '../lib/api'
+import { useAuth } from '../lib/auth'
+import { usePeople } from '../lib/people'
 import { useApi } from '../lib/useApi'
 import { SOURCE_LABELS, STATUSES, localToday, money, relativeTime } from '../lib/format'
 import {
-  DueChip, EmptyState, ErrorState, LoadingBlock, PageHeader, PlatformBadge, ScoreBar, StatusChip,
+  DueChip, EmptyState, ErrorState, LoadingBlock, PageHeader, PlatformBadge, ScoreBar, StatusChip, Spinner, useToast,
 } from '../components/ui'
 import LeadModal from '../components/LeadModal'
 import AddLeadModal from '../components/AddLeadModal'
@@ -41,6 +43,10 @@ export default function Leads() {
   const [sort, setSort] = useState<{ key: SortKey; order: 'asc' | 'desc' }>({ key: 'score', order: 'desc' })
   const [page, setPage] = useState(0)
   const [dialog, setDialog] = useState<'add' | 'import' | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const { isAdmin } = useAuth()
+  const people = usePeople()
+  const toast = useToast()
 
   // Wait for a pause in typing before querying.
   useEffect(() => {
@@ -56,7 +62,7 @@ export default function Leads() {
     if (due) { qs.set('due', due); qs.set('today', today) }
     if (search) qs.set('search', search)
     if (owner === '__none__') qs.set('unassigned', 'true')
-    else if (owner) qs.set('owner', owner)
+    else if (owner) qs.set('owner_id', owner)
     qs.set('sort', sort.key)
     qs.set('order', sort.order)
     return qs.toString()
@@ -79,7 +85,16 @@ export default function Leads() {
   const toggleSort = (key: SortKey, first: 'asc' | 'desc') =>
     setSort((s) => (s.key === key ? { key, order: s.order === 'asc' ? 'desc' : 'asc' } : { key, order: first }))
 
-  const owners = Object.keys(summary.data?.by_owner ?? {}).filter(Boolean).sort()
+  async function exportCsv() {
+    setExporting(true)
+    try {
+      await api.download(`/leads/export?${filterQs}`, `leads-${today}.csv`)
+    } catch (e) {
+      toast.push('error', (e as Error).message)
+    } finally {
+      setExporting(false)
+    }
+  }
   const filtered = !!(status || due || search || owner)
   const data = list.data
   const lastPage = data ? Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1) : 0
@@ -91,14 +106,17 @@ export default function Leads() {
         subtitle="People who showed buying intent. The score is a machine's read; you decide who qualifies."
         actions={
           <>
-            <a
-              href={`${BASE}/leads/export?${filterQs}`} className="btn-ghost"
-              aria-disabled={!data?.total} onClick={(e) => { if (!data?.total) e.preventDefault() }}
-              title="Download every lead matching the current filters"
-            >
-              <Download className="h-4 w-4" /> Export
-            </a>
-            <button onClick={() => setDialog('import')} className="btn-ghost"><Upload className="h-4 w-4" /> Import</button>
+            {isAdmin && (
+              <>
+                <button
+                  onClick={exportCsv} className="btn-ghost" disabled={!data?.total || exporting}
+                  title="Download every lead matching the current filters"
+                >
+                  {exporting ? <Spinner /> : <Download className="h-4 w-4" />} Export
+                </button>
+                <button onClick={() => setDialog('import')} className="btn-ghost"><Upload className="h-4 w-4" /> Import</button>
+              </>
+            )}
             <button onClick={() => setDialog('add')} className="btn-primary"><Plus className="h-4 w-4" /> Add lead</button>
           </>
         }
@@ -127,11 +145,13 @@ export default function Leads() {
             <option value="">Any follow-up</option>
             {Object.entries(DUE_LABELS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           </select>
-          <select className="input w-auto" aria-label="Filter by owner" value={owner} onChange={(e) => setOwner(e.target.value)}>
-            <option value="">Any owner</option>
-            <option value="__none__">Unassigned</option>
-            {owners.map((o) => <option key={o} value={o}>{o}</option>)}
-          </select>
+          {isAdmin && (
+            <select className="input w-auto" aria-label="Filter by owner" value={owner} onChange={(e) => setOwner(e.target.value)}>
+              <option value="">Any owner</option>
+              <option value="__none__">Unassigned</option>
+              {people.map((p) => <option key={p.id} value={p.id}>{p.full_name || p.email}</option>)}
+            </select>
+          )}
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-ink-400" />
             <input
@@ -206,7 +226,7 @@ export default function Leads() {
                     </td>
                     <td className="px-3 py-2.5"><ScoreBar score={lead.score} /></td>
                     <td className="px-3 py-2.5"><StatusChip status={lead.status} /></td>
-                    <td className="max-w-[130px] truncate px-3 py-2.5 text-ink-600">{lead.owner || <span className="text-ink-400">Unassigned</span>}</td>
+                    <td className="max-w-[130px] truncate px-3 py-2.5 text-ink-600">{lead.owner_name || <span className="text-ink-400">Unassigned</span>}</td>
                     <td className="max-w-[210px] px-3 py-2.5 text-ink-600">
                       <div className="flex items-center gap-2">
                         <span className="truncate">{lead.next_action || (lead.next_action_due ? 'Follow up' : '—')}</span>

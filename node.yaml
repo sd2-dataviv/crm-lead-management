@@ -1,0 +1,54 @@
+# WorkflowHub application manifest.
+#
+# No `path` under entrypoint: that is what makes this an APPLICATION (a screen
+# people open), not a node. The user-facing service is `web` (nginx, port 80).
+
+name: CRM Lead Management
+key: crm-lead-management          # permanent id — never change it; re-uploads become new versions
+description: Capture, qualify and follow up on sales leads. The AI scores; a person qualifies.
+
+entrypoint:
+  type: http
+  port: 80
+
+# Shared with other apps and AI agents (Sharing -> Agent access). Calls arrive
+# as the person asking, so they see only the leads that person may see.
+# Stage changes are deliberately NOT exposed: moving a lead is a human decision.
+api:
+  base_path: /api/v1
+  endpoints:
+    - key: list_leads
+      method: GET
+      path: /leads
+      description: The caller's leads, best score first. Filters by stage, follow-up due and free text.
+      params:
+        - {name: status, type: text, required: false}
+        - {name: due, type: text, required: false}
+        - {name: search, type: text, required: false}
+        - {name: limit, type: number, required: false}
+    - key: get_lead
+      method: GET
+      path: /leads/{lead_id}
+      description: One lead with its full timeline.
+    - key: pipeline_summary
+      method: GET
+      path: /leads/summary
+      description: Funnel counts, qualification and conversion rates, pipeline value, follow-ups due.
+    - key: add_lead
+      method: POST
+      path: /leads
+      description: Add a lead. It starts as "new" for a person to qualify.
+      params:
+        - {name: name, type: text, required: true}
+        - {name: email, type: text, required: false}
+        - {name: phone, type: text, required: false}
+        - {name: company, type: text, required: false}
+        - {name: message, type: text, required: false}
+        - {name: interest, type: text, required: false}
+    - key: log_activity
+      method: POST
+      path: /leads/{lead_id}/activities
+      description: Add a note, call, email or meeting to a lead's timeline.
+      params:
+        - {name: kind, type: text, required: false}
+        - {name: body, type: text, required: true}

@@ -27,3 +27,6 @@ dist/
 
 # Source archive this project was extracted from (not part of this repo)
 ai-marketing-os.zip
+
+# WorkflowHub deployment secrets and the built upload
+deploy/workflowhub.env

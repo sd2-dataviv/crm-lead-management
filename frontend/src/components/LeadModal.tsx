@@ -5,6 +5,8 @@ import {
 } from 'lucide-react'
 import { api, type Activity, type LeadDetail, type LeadStatus } from '../lib/api'
 import { useApi } from '../lib/useApi'
+import { useAuth } from '../lib/auth'
+import { usePeople } from '../lib/people'
 import { CURRENCY, SOURCE_LABELS, STATUS_META, dateTime, relativeTime } from '../lib/format'
 import {
   DueChip, ErrorState, InlineNotice, LoadingBlock, Modal, PlatformBadge, ScoreBar,
@@ -28,13 +30,13 @@ const NEXT: Partial<Record<LeadStatus, { to: LeadStatus; label: string }>> = {
 }
 
 type Fields = {
-  name: string; email: string; phone: string; company: string; location: string; owner: string
+  name: string; email: string; phone: string; company: string; location: string; owner_id: string
   next_action: string; next_action_due: string; value_estimate: string; score: string; notes: string
 }
 
 const toFields = (l: LeadDetail): Fields => ({
   name: l.name, email: l.email, phone: l.phone, company: l.company, location: l.location,
-  owner: l.owner, next_action: l.next_action, next_action_due: l.next_action_due ?? '',
+  owner_id: l.owner_id?.toString() ?? '', next_action: l.next_action, next_action_due: l.next_action_due ?? '',
   value_estimate: l.value_estimate?.toString() ?? '', score: String(Math.round(l.score)), notes: l.notes,
 })
 
@@ -43,6 +45,8 @@ export default function LeadModal({
 }: { leadId: number; onClose: () => void; onChanged: () => void }) {
   const { data: lead, loading, error, refetch, setData } = useApi<LeadDetail>(`/leads/${leadId}`)
   const toast = useToast()
+  const { isAdmin } = useAuth()
+  const people = usePeople()
   const [fields, setFields] = useState<Fields | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [closing, setClosing] = useState<LeadStatus | null>(null)
@@ -82,8 +86,11 @@ export default function LeadModal({
   const save = () => {
     if (!fields) return
     const score = Number(fields.score)
+    const { owner_id, ...rest } = fields
     return run('save', () => api.patch(`/leads/${leadId}`, {
-      ...fields,
+      ...rest,
+      // Only an admin assigns; a user's form never sends an owner.
+      ...(isAdmin ? { owner_id: owner_id ? Number(owner_id) : null } : {}),
       next_action_due: fields.next_action_due || null,
       value_estimate: fields.value_estimate === '' ? null : Number(fields.value_estimate),
       score: Number.isFinite(score) ? score : undefined,
@@ -131,9 +138,11 @@ export default function LeadModal({
       )}
       footer={lead && fields && (
         <>
-          <button onClick={remove} disabled={!!busy} className="btn-danger mr-auto">
-            {busy === 'delete' ? <Spinner /> : <Trash2 className="h-4 w-4" />} Delete
-          </button>
+          {isAdmin ? (
+            <button onClick={remove} disabled={!!busy} className="btn-danger mr-auto">
+              {busy === 'delete' ? <Spinner /> : <Trash2 className="h-4 w-4" />} Delete
+            </button>
+          ) : <span className="mr-auto" />}
           <button onClick={save} disabled={!!busy || !dirty || !fields.name.trim()} className={dirty ? 'btn-primary' : 'btn-ghost'}>
             {busy === 'save' ? <Spinner /> : null} {dirty ? 'Save changes' : 'Saved'}
           </button>
@@ -232,7 +241,27 @@ export default function LeadModal({
               <Field id="l_email" label="Email" type="email" value={fields.email} onChange={set('email')} />
               <Field id="l_phone" label="Phone" value={fields.phone} onChange={set('phone')} />
               <Field id="l_loc" label="Location" placeholder="City / state" value={fields.location} onChange={set('location')} />
-              <Field id="l_owner" label="Owner" placeholder="Unassigned" value={fields.owner} onChange={set('owner')} />
+              {isAdmin ? (
+                <div>
+                  <label className="label" htmlFor="l_owner">Owner</label>
+                  <select id="l_owner" className="input" value={fields.owner_id}
+                    onChange={(e) => setFields((f) => (f ? { ...f, owner_id: e.target.value } : f))}>
+                    <option value="">Unassigned</option>
+                    {/* Keep the current owner listed even if they are no longer active. */}
+                    {lead.owner_id && !people.some((p) => p.id === lead.owner_id) && (
+                      <option value={lead.owner_id}>{lead.owner_name}</option>
+                    )}
+                    {people.map((p) => <option key={p.id} value={p.id}>{p.full_name || p.email}</option>)}
+                  </select>
+                </div>
+              ) : (
+                <div>
+                  <p className="label">Owner</p>
+                  <p className="input flex items-center bg-transparent text-ink-600" aria-readonly>
+                    {lead.owner_name || 'Unassigned'}
+                  </p>
+                </div>
+              )}
               <Field id="l_next" label="Next action" placeholder="Send the brochure" value={fields.next_action} onChange={set('next_action')} />
               <Field id="l_due" label="Due" type="date" value={fields.next_action_due} onChange={set('next_action_due')} />
               <Field id="l_value" label={`Estimated value (${CURRENCY})`} type="number" min={0} value={fields.value_estimate} onChange={set('value_estimate')} />

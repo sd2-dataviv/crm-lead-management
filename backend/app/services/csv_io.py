@@ -63,12 +63,17 @@ def _safe_cell(value) -> str:
     return text
 
 
+def _column(lead: Lead, col: str):
+    # "owner" is a user now; export (and re-import) it by name.
+    return lead.owner_name if col == "owner" else getattr(lead, col)
+
+
 def export_csv(leads: list[Lead]) -> str:
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\n")
     writer.writerow(EXPORT_COLUMNS)
     for lead in leads:
-        writer.writerow([_safe_cell(getattr(lead, col)) for col in EXPORT_COLUMNS])
+        writer.writerow([_safe_cell(_column(lead, col)) for col in EXPORT_COLUMNS])
     # The BOM is what makes Excel read the file as UTF-8 instead of mangling
     # every non-ASCII name.
     return "﻿" + out.getvalue()

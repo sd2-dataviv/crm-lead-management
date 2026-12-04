@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
+from urllib.parse import quote
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -22,11 +24,30 @@ class Settings(BaseSettings):
     API_V1_PREFIX: str = "/api/v1"
 
     DATABASE_URL: str = ""
+    #: Set inside Docker (the compose `db` service). When present it wins over
+    #: DATABASE_URL, which describes the database as seen from OUTSIDE Docker.
+    DB_HOST: str = ""
+    POSTGRES_DB: str = "crm"
+    POSTGRES_USER: str = "crm"
+    POSTGRES_PASSWORD: str = ""
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
 
-    #: The single operator every request acts as. There is no login.
+    #: "platform": every request must carry a WorkflowHub identity (production).
+    #: "dev": no sign-in; every request acts as BOOTSTRAP_EMAIL (local only).
+    AUTH_MODE: Literal["platform", "dev"] = "platform"
+    #: WorkflowHub's auth service. Injected by the platform at container start;
+    #: the default only matters for runs outside WorkflowHub.
+    WFH_AUTH_SERVICE_URL: str = "http://192.168.0.84:5001/api"
+    #: Verify the signed X-Wfh-User header on calls from other apps / AI agents.
+    WFH_APP_API_SECRET: str = ""
+    WFH_APP_API_AUDIENCE: str = ""
+    #: Comma-separated emails of CRM admins. Everyone else is a "user".
+    CRM_ADMIN_EMAILS: str = ""
+
+    #: Dev mode only: the operator every request acts as, and their role.
     BOOTSTRAP_EMAIL: str = ""
     BOOTSTRAP_NAME: str = ""
+    DEV_ROLE: Literal["admin", "user"] = "admin"
     ORG_NAME: str = "My Organisation"
 
     #: Shared secret for the intake endpoint. Blank disables the check.
@@ -37,9 +58,19 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> str:
+        if self.DB_HOST.strip():
+            return (
+                f"postgresql+psycopg://{quote(self.POSTGRES_USER, safe='')}:"
+                f"{quote(self.POSTGRES_PASSWORD, safe='')}@{self.DB_HOST.strip()}:5432/"
+                f"{quote(self.POSTGRES_DB, safe='')}"
+            )
         if self.DATABASE_URL.strip():
             return self.DATABASE_URL.strip()
         return f"sqlite:///{(BACKEND_ROOT / 'crm.db').as_posix()}"
+
+    @property
+    def admin_emails(self) -> set[str]:
+        return {e.strip().lower() for e in self.CRM_ADMIN_EMAILS.split(",") if e.strip()}
 
     @property
     def cors_origin_list(self) -> list[str]:

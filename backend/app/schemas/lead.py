@@ -50,7 +50,8 @@ class LeadFields(BaseModel):
     platform: Platform = ""
     message: Long = ""
     interest: Line = ""
-    owner: Short = ""
+    #: A user's id. Only an admin may set someone other than themselves.
+    owner_id: int | None = None
     notes: Long = ""
     next_action: Line = ""
     next_action_due: date | None = None
@@ -74,7 +75,8 @@ class LeadUpdate(BaseModel):
     location: Short | None = None
     platform: Platform | None = None
     interest: Line | None = None
-    owner: Short | None = None
+    #: Admin only. null unassigns.
+    owner_id: int | None = None
     notes: Long | None = None
     next_action: Line | None = None
     next_action_due: date | None = None
@@ -114,6 +116,8 @@ class LeadOut(LeadFields):
 
     id: int
     external_ref: str | None = None
+    owner_name: str = ""
+    created_by_id: int | None = None
     source: str
     status: str
     score: float

@@ -1,0 +1,15 @@
+# Local only — Docker Compose merges this file automatically; the WorkflowHub
+# package leaves it out (the platform assigns host ports itself).
+
+services:
+  web:
+    ports:
+      - "${WEB_PORT:-5173}:80"
+  api:
+    ports:
+      - "${API_PORT:-8000}:8000"
+  db:
+    ports:
+      # For psql, DBeaver, or running uvicorn outside Docker. 127.0.0.1 keeps
+      # the database off the network.
+      - "127.0.0.1:${DB_PORT:-5434}:5432"

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base, IdMixin, TimestampMixin, utcnow
 from app.models.enums import ActivityKind, LeadSource, LeadStatus
+from app.models.org import User
 
 
 class Lead(Base, IdMixin, TimestampMixin):
@@ -57,7 +58,16 @@ class Lead(Base, IdMixin, TimestampMixin):
     lost_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
     converted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
-    owner: Mapped[str] = mapped_column(String(200), default="", nullable=False, index=True)
+    #: Who works this lead. A "user" sees only leads they own or created.
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_leads_owner_id_users"),
+        nullable=True, index=True,
+    )
+    #: Who added it by hand or import; NULL for intake and migrated leads.
+    created_by_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL", name="fk_leads_created_by_id_users"),
+        nullable=True, index=True,
+    )
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
     next_action: Mapped[str] = mapped_column(String(300), default="", nullable=False)
     next_action_due: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
@@ -65,6 +75,12 @@ class Lead(Base, IdMixin, TimestampMixin):
 
     value_estimate: Mapped[float | None] = mapped_column(Float, nullable=True)
     ai_analysis: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+    owner: Mapped[User | None] = relationship(foreign_keys=[owner_id], lazy="selectin")
+
+    @property
+    def owner_name(self) -> str:
+        return self.owner.label if self.owner else ""
 
     activities: Mapped[list[LeadActivity]] = relationship(
         back_populates="lead",
