@@ -3,6 +3,7 @@
     python -m app.cli migrate
     python -m app.cli import-marketing-os path/to/marketing_os.db
     python -m app.cli seed-demo
+    python -m app.cli ai-eval [--only score,ask]
 """
 
 from __future__ import annotations
@@ -51,6 +52,7 @@ def seed_demo() -> dict:
         org_id, me = user.organization_id, label(user)
         items = [IntakeItem(external_ref=f"demo:{i}", **signal) for i, signal in enumerate(DEMO_SIGNALS)]
         result = leads_service.intake(db, org_id, items, actor_label="demo intake")
+        result.pop("lead_ids", None)
         if not result["created"]:
             return result
 
@@ -75,6 +77,19 @@ def seed_demo() -> dict:
         db.close()
 
 
+def ai_eval(only: set[str] | None) -> int:
+    """Print each case's result; exit status 1 if any failed."""
+    from app.ai import evals
+
+    report = evals.run(only)
+    print(f"Model {report['model']} · prompts {', '.join(report['versions'].values())}")
+    for r in report["results"]:
+        mark = "PASS" if r["passed"] else "FAIL"
+        print(f"  {mark}  {r['kind']:<8} {r['case']:<38} {r['seconds']:>5}s  {r['problem']}")
+    print(f"{report['passed']}/{report['total']} passed")
+    return 0 if report["passed"] == report["total"] else 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m app.cli", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -82,7 +97,12 @@ def main() -> None:
     migrate_os = commands.add_parser("import-marketing-os", help="Copy leads from an ai-marketing-os SQLite database.")
     migrate_os.add_argument("path", help="Path to marketing_os.db")
     commands.add_parser("seed-demo", help="Load a handful of example leads.")
+    evals = commands.add_parser("ai-eval", help="Run the AI evaluation set against the configured model.")
+    evals.add_argument("--only", default="", help="Comma-separated task kinds: score, ask, draft, summary, themes.")
     args = parser.parse_args()
+
+    if args.command == "ai-eval":
+        raise SystemExit(ai_eval({k.strip() for k in args.only.split(",") if k.strip()} or None))
 
     if args.command == "migrate":
         # Always migrates, under the same lock as startup — this is the

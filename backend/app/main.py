@@ -19,6 +19,7 @@ from app.core.logging_setup import configure as configure_logging
 
 configure_logging(settings.LOG_FORMAT, settings.LOG_LEVEL)
 
+from app.ai import jobs as ai_jobs  # noqa: E402
 from app.api.platform_auth import router as auth_router  # noqa: E402
 from app.api.v1 import api_router  # noqa: E402
 from app.db import migrate  # noqa: E402
@@ -104,10 +105,20 @@ async def lifespan(app: FastAPI):
         if not settings.admin_emails:
             logger.warning("CRM_ADMIN_EMAILS is empty — nobody can assign, delete, import or export.")
     logger.info("Backups: %s", "backup service attached" if backups.available() else "not available here")
+    if settings.AI_ENABLED:
+        logger.info("AI assistant: model %s at %s", settings.LLM_MODEL, settings.LLM_BASE_URL)
+    else:
+        logger.info("AI assistant: switched off (AI_ENABLED=false)")
     worker = Maintenance()
     worker.start()
+    ai_worker = None
+    if settings.AI_WORKER:
+        ai_worker = ai_jobs.Worker()
+        ai_worker.start()
     yield
     worker.stop.set()
+    if ai_worker:
+        ai_worker.shutdown()
 
 
 app = FastAPI(

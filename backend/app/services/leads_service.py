@@ -173,6 +173,9 @@ def update_lead(db: Session, lead: Lead, changes: dict, *, actor_label: str) -> 
         if getattr(lead, field) != value:
             setattr(lead, field, value)
             changed.append(field)
+    if "score" in changed:
+        # A person's score stands: the AI stops re-scoring this lead on its own.
+        lead.score_source = "person"
 
     if changed:
         parts = []
@@ -228,8 +231,9 @@ def set_status(
     body = f"Moved from {previous} to {status}."
     if reason:
         body += f" Reason: {reason}"
+    # The score at the moment of the decision: what calibration (AI-2) measures.
     log(db, lead, ActivityKind.STATUS, body, actor_label=actor_label,
-        meta={"from": previous, "to": status, "reason": reason})
+        meta={"from": previous, "to": status, "reason": reason, "score": lead.score})
     return _saved(db, lead)
 
 
@@ -238,6 +242,49 @@ def add_activity(db: Session, lead: Lead, kind: str, body: str, *, actor_label: 
     if kind in CONTACT_KINDS:
         lead.last_contacted_at = entry.occurred_at
     return _saved(db, lead)
+
+
+MERGE_FILL = ("email", "phone", "company", "location", "handle", "platform", "interest", "message",
+              "next_action", "next_action_due", "value_estimate", "owner_id")
+
+
+def merge_leads(db: Session, keep: Lead, other: Lead, *, actor_label: str) -> dict:
+    """Fold `other` into `keep`: one person, one lead. The caller commits.
+
+    `keep` wins wherever both have a value; blanks are filled from `other`,
+    whose timeline moves across and whose notes are appended. The stricter
+    consent wins. `other` is then deleted (with its AI outputs).
+    """
+    filled = []
+    for field in MERGE_FILL:
+        if getattr(keep, field) in (None, "") and getattr(other, field) not in (None, ""):
+            setattr(keep, field, getattr(other, field))
+            filled.append(field)
+    if other.notes.strip() and other.notes.strip() not in keep.notes:
+        keep.notes = (keep.notes.rstrip() + "\n\n" if keep.notes.strip() else "") + other.notes.strip()
+        filled.append("notes")
+    if other.score > keep.score:
+        keep.score, keep.score_reason, keep.score_source = other.score, other.score_reason, other.score_source
+    if other.consent == "withdrawn" or (keep.consent == "unknown" and other.consent == "granted"):
+        keep.consent, keep.consent_note, keep.consent_at = other.consent, other.consent_note, other.consent_at
+    if other.last_contacted_at and (not keep.last_contacted_at or other.last_contacted_at > keep.last_contacted_at):
+        keep.last_contacted_at = other.last_contacted_at
+
+    moved = (db.query(LeadActivity).filter(LeadActivity.lead_id == other.id)
+             .update({LeadActivity.lead_id: keep.id}, synchronize_session=False))
+    # Its intake reference moves to the timeline, so re-sent intake still
+    # recognises the message and does not re-create the lead.
+    log(db, keep, ActivityKind.MERGED,
+        f"Merged with lead #{other.id} ({other.name or other.handle or other.email or 'unnamed'}): "
+        f"{moved} timeline entr{'y' if moved == 1 else 'ies'} moved"
+        + (f", filled {', '.join(FIELD_LABELS.get(f, f).replace('_id', '') for f in filled)}." if filled else "."),
+        actor_label=actor_label, meta={"merged_lead_id": other.id, "filled": filled},
+        external_ref=other.external_ref)
+    db.expire(other, ["activities"])
+    db.delete(other)
+    db.flush()
+    db.expire(keep)
+    return {"moved_entries": moved, "filled": filled}
 
 
 # -------------------------------------------------------------------- intake
@@ -278,6 +325,7 @@ def intake(
     }
     result = {"created": 0, "merged": 0, "already_imported": 0, "below_threshold": 0, "suppressed": 0}
     threshold = promote_threshold(db, organization_id)
+    touched: list[int] = []
 
     for item in items:
         ref = item.external_ref or None
@@ -311,6 +359,7 @@ def intake(
                 f"New {item.kind} from the same person: {item.message[:500]}".strip(),
                 actor_label=actor_label, meta={"score": item.score}, at=when, external_ref=ref)
             result["merged"] += 1
+            touched.append(duplicate.id)
         else:
             lead = Lead(
                 organization_id=organization_id,
@@ -339,10 +388,13 @@ def intake(
             log(db, lead, ActivityKind.CREATED, f"Captured from {item.platform or item.kind}.",
                 actor_label=actor_label, meta={"source": lead.source, "external_ref": ref}, at=when)
             result["created"] += 1
+            touched.append(lead.id)
         if ref:
             seen.add(ref)
 
     db.commit()
+    #: For the caller (AI scoring), not the response.
+    result["lead_ids"] = list(dict.fromkeys(touched))
     return result
 
 
@@ -356,6 +408,7 @@ def import_rows(
     leaves the lead unassigned and is reported.
     """
     created = duplicates = 0
+    created_ids: list[int] = []
     errors: list[dict] = []
     unknown_owners: set[str] = set()
 
@@ -390,13 +443,15 @@ def import_rows(
             if owner is None:
                 unknown_owners.add(owner_text)
             fields["owner_id"] = owner.id if owner else None
-        create_lead(db, organization_id, fields, actor_label=actor.label,
-                    origin="Imported from a spreadsheet.", commit=False)
+        lead = create_lead(db, organization_id, fields, actor_label=actor.label,
+                           origin="Imported from a spreadsheet.", commit=False)
         created += 1
+        created_ids.append(lead.id)
 
     db.commit()
     return {"created": created, "skipped_duplicates": duplicates, "errors": errors[:50],
-            "error_count": len(errors), "unknown_owners": sorted(unknown_owners)[:50]}
+            "error_count": len(errors), "unknown_owners": sorted(unknown_owners)[:50],
+            "lead_ids": created_ids}
 
 
 # ----------------------------------------------------------------- reporting

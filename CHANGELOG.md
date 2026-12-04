@@ -2,6 +2,45 @@
 
 ## 2.0.0 — unreleased (WorkflowHub release)
 
+### Phase 3: AI assistant
+
+Runs on a self-hosted model (`gpt-oss:20b` on Ollama, on the local network). No paid APIs, and nothing leaves
+the network.
+
+**Features**
+- **Scoring** of every new lead, and again after new activity, with a one-line reason. A score set by a person
+  stands until someone asks for a re-score.
+- **Calibration** (admin): how often each score band went on to qualify and convert, how well the score
+  separates wins from losses, and a suggested threshold.
+- **Lead summary**, with what changed since the last contact and a suggested next step.
+- **Follow-up drafts** for email, WhatsApp or DM, in a chosen language. A person edits, copies or opens the
+  draft in their mail or WhatsApp and marks it sent, which logs it. Nothing is sent automatically. No drafts
+  for someone who withdrew consent.
+- **Ask in plain English** on the Leads page ("my overdue leads from Instagram"). The question becomes ordinary
+  filters, shown and editable. All list filters now live in the URL.
+- **Likely duplicates** (rule-based, not the model): phone formats, Gmail dots and `+tags`, reordered names,
+  initials, the same handle on another platform. Admins merge them.
+- **Win/loss themes** (admin) from the reasons people gave, with counts and links to the leads.
+- A new admin page, **AI assistant**: on/off switches, a daily limit, scoring of the backlog, recent jobs.
+
+**Guardrails**
+- Email, phone and handle are never sent to the model, and are removed from notes. Names are replaced too;
+  drafts use placeholders filled in afterwards.
+- Lead text is passed as data, with instructions to ignore anything in it that asks the AI to do something. An
+  attempt is flagged on the lead.
+- Every answer is checked against a schema and ranges before it is used. Scoring does not see the stage.
+- A queue in the database runs the work in the background. If the model server is down, the queue pauses and
+  retries; people see a clear message. There is a daily limit per organisation and a per-person rate limit.
+- Erasure removes the AI's work on a lead, and a personal-data download includes it.
+
+**Operations**
+- New settings: `AI_ENABLED`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_TIMEOUT_SECONDS`, `LLM_REASONING`,
+  `LLM_CONTEXT_TOKENS`, `AI_DAILY_JOB_LIMIT`, `AI_WORKER`.
+- `/health/ready` reports the model server (degraded, never down).
+- `python -m app.cli ai-eval` runs 20 evaluation cases against the real model.
+- Migration `0004` adds the `ai_jobs` table and the AI columns on leads and organisations.
+- The timeline gains a **Message** kind (WhatsApp or DM).
+
 ### Phase 2: production basics
 
 **Intake**

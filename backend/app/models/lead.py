@@ -51,6 +51,10 @@ class Lead(Base, IdMixin, TimestampMixin):
     #: 0-100. The AI's (or the importer's) read on intent; a human can override it.
     score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     score_reason: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    #: Who set the score: "ai", "person", or "" (the sender or an import).
+    #: The AI never overwrites a score a person set, unless asked to re-score.
+    score_source: Mapped[str] = mapped_column(String(16), default="", nullable=False)
+    ai_scored_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     #: Set when a person makes the qualification call, so AI and human are distinguishable.
     qualified_by: Mapped[str] = mapped_column(String(200), default="", nullable=False)
     qualified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

@@ -26,15 +26,23 @@ os.environ["INTAKE_TOKEN"] = "test-intake-token"
 os.environ["PROMOTE_THRESHOLD"] = "55"
 os.environ["WFH_APP_API_SECRET"] = "test-app-secret"
 os.environ["WFH_APP_API_AUDIENCE"] = "crm-lead-management"
+# AI jobs run when a test calls run_pending(), against FakeLLM — never the real server.
+os.environ["AI_WORKER"] = "false"
+os.environ["AI_ENABLED"] = "true"
 
 import pytest  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from app.ai import jobs as ai_jobs  # noqa: E402
+from app.ai import llm  # noqa: E402
+from app.ai.llm import Completion  # noqa: E402
 from app.api import platform_auth  # noqa: E402
 from app.db.session import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
+from app.models.ai import AIJob  # noqa: E402
 from app.models.lead import Lead, LeadActivity  # noqa: E402
+from app.models.org import Organization  # noqa: E402
 
 #: What the fake auth service says about each token.
 TOKENS = {
@@ -60,9 +68,54 @@ def _fake_details(token: str) -> dict:
     return dict(TOKENS[token])
 
 
+class FakeLLM:
+    """Stands in for the Ollama server. Answers by task (told apart by the
+    schema), or with what a test queued in `replies`; records every call."""
+
+    model = "fake-model:1b"
+
+    def __init__(self):
+        self.calls: list[dict] = []
+        self.replies: list = []
+        self.server = {"ok": True, "model": self.model, "loaded": True}
+
+    def complete(self, system, user, schema, *, max_tokens=1500, temperature=0.0, context_tokens=None):
+        self.calls.append({"system": system, "user": user, "schema": schema})
+        reply = self.replies.pop(0) if self.replies else self.default(schema)
+        if isinstance(reply, Exception):
+            raise reply
+        return Completion(data=reply, model=self.model, tokens_in=100, tokens_out=20, ms=5)
+
+    @staticmethod
+    def default(schema: dict) -> dict:
+        props = schema["properties"]
+        if "score" in props:
+            return {"score": 72, "reason": "Asked for a price.", "signals": ["price"], "manipulation_attempt": False}
+        if "since_last_contact" in props:
+            return {"summary": "Wants pricing.", "since_last_contact": "Nothing new since the last contact.",
+                    "next_step": "Send the fees."}
+        if "body" in props:
+            return {"language": "English", "subject": "Your question",
+                    "body": "Hi {first_name}, thanks for asking. Regards, {sender_name}"}
+        if "explanation" in props:
+            return {"understood": True, "open_only": False, "status": "qualified", "platform": "", "source": "",
+                    "owner": "", "min_score": -1, "search": "", "due": "", "sort": "score", "order": "desc",
+                    "explanation": "Qualified leads."}
+        if "themes" in props:
+            return {"themes": [], "summary": "Nothing stands out."}
+        raise AssertionError(f"FakeLLM: no default for {list(props)}")
+
+    def status(self) -> dict:
+        return dict(self.server)
+
+
+FAKE_LLM = FakeLLM()
+
+
 @pytest.fixture(scope="session")
 def _client():
     platform_auth.fetch_token_details = _fake_details
+    llm.use(FAKE_LLM)
     with TestClient(app) as client:
         yield client
 
@@ -71,9 +124,17 @@ def _client():
 def client(_client):
     """An admin's client against an empty leads table."""
     with SessionLocal() as db:
+        db.query(AIJob).delete()
         db.query(LeadActivity).delete()
         db.query(Lead).delete()
+        for org in db.query(Organization):
+            org.ai_enabled, org.ai_auto_score, org.ai_daily_limit = True, True, None
         db.commit()
+    FAKE_LLM.calls.clear()
+    FAKE_LLM.replies.clear()
+    FAKE_LLM.server = {"ok": True, "model": FAKE_LLM.model, "loaded": True}
+    llm.clear_status_cache()
+    ai_jobs.reset_pause()
     platform_auth.clear_cache()
     CALLS.clear()
     _client.headers.clear()
@@ -108,3 +169,9 @@ def user_id(client):
         return client.get("/api/auth/me", headers=headers).json()["user"]["id"]
 
     return _id
+
+
+@pytest.fixture
+def fake_llm(client):
+    """The fake model server, reset for this test."""
+    return FAKE_LLM

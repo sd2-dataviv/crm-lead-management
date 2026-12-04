@@ -121,7 +121,7 @@ uploaded only after the v2 development below is complete.
 | Observability | Plain logs, shallow `/health`. | Structured logs, error tracking, alerts. **Done in v2 (phase 2)**, except alerts: nothing notifies anyone yet, and problems show on the System page. |
 | CI/CD | Tests run by hand. | Tests, type-check and image build on every push. **CI done in v2 (phase 2)**; deployment is still a manual upload. |
 | Testing | 50 backend tests; no frontend, browser or load tests. | Browser tests of the main journeys; a load test at expected volume. **Browser tests done in v2 (phase 2)**; no load test yet. |
-| Scale | Migrations at startup (unsafe with several replicas); intake and CSV import run inside the request; `LIKE` search. | Separate migration step, a job queue, full-text search. **Migration lock and optional separate step done in v2 (phase 2)**; the job queue comes with the AI work (phase 3); full-text search is still open. |
+| Scale | Migrations at startup (unsafe with several replicas); intake and CSV import run inside the request; `LIKE` search. | Separate migration step, a job queue, full-text search. **Migration lock and optional separate step done in v2 (phase 2)**; the AI job queue is done (phase 3), though imports and intake still run inside the request; full-text search is still open. |
 | Personal data | Plain storage, no access log. | Audit log of views/exports, consent and erasure (see Privacy above). **Done in v2 (phase 2)**; retention rules (auto-deleting old closed leads) are still open. |
 
 **Phase 2 decisions (2026-12-04)**
@@ -141,19 +141,19 @@ uploaded only after the v2 development below is complete.
 The rule stays: **the AI scores, a human qualifies.** Nothing the AI produces moves a lead or is sent to a
 customer without a person.
 
-| # | Capability |
-|---|---|
-| AI-1 | In-house scoring with an LLM: score + reason at creation, re-scored when new activity arrives. |
-| AI-2 | Calibration from the human decisions v1 already records: does the score predict qualification and conversion; tune `PROMOTE_THRESHOLD`; show accuracy over time. |
-| AI-3 | Lead summary and "what changed since last contact". |
-| AI-4 | Drafted follow-ups (email / WhatsApp, in the lead's language) that a person reviews and sends. |
-| AI-5 | Call transcription and summary, logged to the timeline. |
-| AI-6 | Plain-English questions over the pipeline, translated into the existing list filters (not raw SQL). |
-| AI-7 | Fuzzy duplicate detection (name variants, phone formats). |
-| AI-8 | Enrichment: company, role and size from the email domain or profile. |
-| AI-9 | Win/loss themes from the required lost / disqualified reasons. |
-| AI-10 | Agent access: expose selected endpoints to AI agents (WorkflowHub `api:` section / MCP). |
-| AI-11 | Guardrails for all of the above: record model and prompt per output, prompt-injection defence (lead messages are untrusted text), PII redaction before any provider call, per-organisation cost limits, an evaluation set, human approval before anything is sent. |
+| # | Capability | Status |
+|---|---|---|
+| AI-1 | In-house scoring with an LLM: score + reason at creation, re-scored when new activity arrives. | **Done (phase 3)** |
+| AI-2 | Calibration from the human decisions v1 already records: does the score predict qualification and conversion; tune `PROMOTE_THRESHOLD`; show accuracy over time. | **Done (phase 3)** |
+| AI-3 | Lead summary and "what changed since last contact". | **Done (phase 3)** |
+| AI-4 | Drafted follow-ups (email / WhatsApp, in the lead's language) that a person reviews and sends. | **Done (phase 3)** |
+| AI-5 | Call transcription and summary, logged to the timeline. | Deferred |
+| AI-6 | Plain-English questions over the pipeline, translated into the existing list filters (not raw SQL). | **Done (phase 3)** |
+| AI-7 | Fuzzy duplicate detection (name variants, phone formats). | **Done (phase 3)** |
+| AI-8 | Enrichment: company, role and size from the email domain or profile. | Deferred |
+| AI-9 | Win/loss themes from the required lost / disqualified reasons. | **Done (phase 3)** |
+| AI-10 | Agent access: expose selected endpoints to AI agents (WorkflowHub `api:` section / MCP). | **Done (phase 1)** |
+| AI-11 | Guardrails for all of the above: record model and prompt per output, prompt-injection defence (lead messages are untrusted text), PII redaction before any provider call, per-organisation cost limits, an evaluation set, human approval before anything is sent. | **Done (phase 3)** |
 
 **AI decisions (agreed 2026-12-04)**
 
@@ -163,3 +163,21 @@ customer without a person.
   the model. Results are stored with the model name and prompt version (AI-11) and shown when ready.
 - **In scope:** AI-1, AI-2, AI-3, AI-4, AI-6, AI-7, AI-9, AI-11. AI-10 is done (see decisions above).
 - **Deferred:** AI-5 (call transcription) and AI-8 (enrichment).
+
+**Phase 3 decisions (2026-12-04)**
+
+| Topic | Decision |
+|---|---|
+| Speed | Measured on the server: 1–3 s per call once the model is loaded (61 leads scored in about 100 s), 15–90 s when it has to load first. The server is shared with other models, so the queue design stays. People's requests jump ahead of background scoring. |
+| What triggers scoring | A new lead (by hand, import or intake), a message merged into a lead, any logged activity, a draft marked as sent, and a merge. The AI's own timeline entries never trigger more work. Admins can switch automatic scoring off, or score the backlog. |
+| A person's score | A score typed in by a person stands. Automatic re-scoring skips that lead until someone presses **Re-score**. |
+| What scoring sees | The evidence: their message, interest, notes and timeline. It does **not** see the stage people chose or stage changes, so the score cannot echo a decision, and calibration measures something real. On the dummy data, removing this leak took the AUC from 0.87 to 0.56. |
+| Personal data in prompts | Never email, phone or handle. Names reach the model only as placeholders (filled in afterwards), and contact details are scrubbed from free text. The server is self-hosted, so this is defence in depth. |
+| Drafts | The CRM never sends. A person edits the draft, sends it from their own email or WhatsApp (with links that open them), and marks it sent, which puts the final text on the timeline. No drafts, and no "sent", when consent is withdrawn. Drafts see no stage and no deal value. |
+| Questions (AI-6) | Answered as the lead list's own filters, checked against the allowed values. The model sees no lead. A user's question offers no colleagues as owners. |
+| Duplicates (AI-7) | Rules, not the model: they are instant and explainable, and they send nobody's details anywhere. A near-identical name alone is not enough (Sneha ≠ Neha); it must come with a shared phone, email, handle or company. Merging is admin-only. The stricter consent wins, and the merged lead's intake reference is kept, so a re-sent item does not come back. |
+| Themes (AI-9) | The model groups numbered reasons; counts and shares are computed from the numbers it returns. |
+| Limits | `AI_DAILY_JOB_LIMIT` jobs per organisation per day (default 1000; admins can lower it), and 20 requests per person per minute. Automatic scoring stops quietly at the limit; a person's request is refused with a message. |
+| Outage | The queue pauses (30 s, doubling to 5 min). A person's request fails after 2 tries with a message; background scoring waits up to a day. `/health/ready` reports the AI server as "degraded", never "down". |
+| Records | Every job keeps the model, prompt version, input hash, tokens and time. An identical call reuses the earlier answer. Finished jobs are deleted after 180 days. Jobs about a lead are deleted with it, including on erasure, and are part of **Personal data**. |
+| Evaluation | `python -m app.cli ai-eval`: 20 fixed cases across all five tasks, including prompt injection. All 20 pass on `gpt-oss:20b` with prompt versions score-v2, summary-v2, draft-v2, ask-v2 and themes-v1. |

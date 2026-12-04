@@ -113,7 +113,7 @@ export default function Dashboard() {
       )}
 
       {openId != null && (
-        <LeadModal key={openId} leadId={openId} onClose={() => setOpenId(null)} onChanged={reload} />
+        <LeadModal key={openId} leadId={openId} onClose={() => setOpenId(null)} onChanged={reload} onOpenLead={setOpenId} />
       )}
     </>
   )

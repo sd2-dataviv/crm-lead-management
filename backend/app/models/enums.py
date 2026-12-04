@@ -52,14 +52,19 @@ class ActivityKind(StrEnum):
     CALL = "call"
     EMAIL = "email"
     MEETING = "meeting"
+    #: A chat message sent to them (WhatsApp, DM).
+    MESSAGE = "message"
     # Recorded by the system.
     CREATED = "created"
     STATUS = "status"
     UPDATED = "updated"
     MERGED = "merged"
+    #: The AI assistant's work (a score). Never triggers more AI work.
+    AI = "ai"
 
 
 #: What the "log activity" endpoint accepts.
-LOGGABLE_KINDS = (ActivityKind.NOTE, ActivityKind.CALL, ActivityKind.EMAIL, ActivityKind.MEETING)
+LOGGABLE_KINDS = (ActivityKind.NOTE, ActivityKind.CALL, ActivityKind.EMAIL, ActivityKind.MEETING,
+                  ActivityKind.MESSAGE)
 #: Logging one of these counts as having been in touch.
-CONTACT_KINDS = (ActivityKind.CALL, ActivityKind.EMAIL, ActivityKind.MEETING)
+CONTACT_KINDS = (ActivityKind.CALL, ActivityKind.EMAIL, ActivityKind.MEETING, ActivityKind.MESSAGE)

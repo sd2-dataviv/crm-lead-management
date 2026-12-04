@@ -7,13 +7,16 @@ cd backend
 .venv/Scripts/python -m pytest -q      # Windows; .venv/bin/python on macOS/Linux
 ```
 
-93 tests, about six seconds. They pass on both SQLite and PostgreSQL 16. For Postgres, set
+134 tests, about eight seconds. They pass on both SQLite and PostgreSQL 16. For Postgres, set
 `TEST_DATABASE_URL` to a throwaway database such as `crm_test`.
 
 - The suite builds its database **through the real Alembic migrations**, not `create_all`.
   `test_models_and_migrations_agree` fails if a model changes without a matching migration.
 - WorkflowHub's auth service is replaced by a fake that knows three tokens: one admin and two users. The
   suite therefore needs no network, and it counts how often the "real" service would have been called.
+- The AI model is replaced by `FakeLLM` (the `fake_llm` fixture): it answers from a queue of replies, records
+  every prompt it was sent, and can play an unreachable server. The background worker is off; tests run the
+  queue themselves with `run_pending()`.
 
 | Area | What is covered | Requirements |
 |---|---|---|
@@ -41,6 +44,13 @@ cd backend
 | Backups (phase 2) | listing, download, path traversal refused (`../`, status files, absolute paths), backup and restore requests written, restore needs `RESTORE`, uploads must be pg_dump archives and get safe names, "unavailable" outside Docker, a finished restore audited once | roadmap |
 | Dev mode (phase 2) | `X-Dev-User` acts as another person with the role from `CRM_ADMIN_EMAILS`; ignored in platform mode | WH-10 |
 | Upgrade (v2) | migrations `0002` and `0003` on a v1 database: owner text becomes a user where one matches and a note where none does; roles are mapped; **timeline rows survive SQLite's table rebuilds**; consent starts `unknown`; downgrade restores v1 | WH-3 |
+| AI scoring (phase 3) | new leads, intake, CSV import and new activity queue a score; the AI's own timeline entries do not; a person's score stands until they ask for a re-score; a score typed in at creation is the person's; scoring never sees the stage or stage changes; an injection attempt is flagged on the lead; out-of-range answers are rejected and retried once; identical input reuses the earlier answer | AI-1, AI-11 |
+| AI guardrails (phase 3) | prompts carry no email, phone or handle (also scrubbed from notes) and frame lead text as data; dates and amounts survive scrubbing; users cannot use AI on leads they cannot see; per-person rate limit; erasure deletes the AI's work, and a data download includes it | AI-11, privacy |
+| Summary and drafts (phase 3) | summary marked stale after new activity; names filled in after the model, never sent to it; "Mark as sent" logs the email or message; no drafts, and no sending, once consent is withdrawn; WhatsApp drafts have no subject; unknown languages refused | AI-3, AI-4 |
+| Ask (phase 3) | a question becomes checked filters; a user is offered no colleagues and their question stays private; the `open` list filter | AI-6 |
+| Queue (phase 3) | switched off → no jobs and a clear refusal; auto-scoring off alone; daily limit stops background work quietly and refuses requests; an unreachable server pauses the queue without using up background jobs; a person's request fails with a message after two tries; background jobs give up after a day; a job left running by a crash is requeued; a job whose lead is gone is skipped; settings audited; backlog scores only unscored leads; readiness reports the AI server | AI-11 |
+| Duplicates (phase 3) | phone, email (dots, `+tags`), handle across platforms, reordered names and initials; near names alone ("Sneha" / "Neha") are not duplicates; admin merge fills gaps, moves the timeline and keeps the stricter consent | AI-7 |
+| Calibration and themes (phase 3) | the score at the moment of decision is used, not today's; AUC counts ties as half; theme counts come from the numbered items, not the model's prose; too few reasons → no themes | AI-2, AI-9 |
 | Delete | lead and timeline removed; 404s for missing ids on every route | FR-14 |
 
 ## Build checks (frontend)
@@ -58,7 +68,7 @@ npx playwright install chromium     # once; or PW_CHANNEL=msedge to use an insta
 npm run e2e
 ```
 
-Seven journeys, about 20 seconds, against an API started by the test runner (dev mode, a fresh SQLite file)
+Ten journeys, about 30 seconds, against an API started by the test runner (dev mode, a fresh SQLite file)
 and a Vite server:
 
 1. An admin adds a lead, qualifies it, logs a call, marks it contacted, then lost with a reason.
@@ -69,6 +79,29 @@ and a Vite server:
 5. Withdrawing consent shows "Do not contact" and a timeline entry.
 6. Dragging a card on the pipeline moves the lead.
 7. The System page reports health.
+8. The AI assistant scores a lead, summarises it and drafts a follow-up; a person edits the draft and marks it
+   sent, which logs it on the timeline.
+9. A question typed in plain English becomes list filters, shown as chips that can be cleared.
+10. A user has no AI admin page; an admin does.
+
+The browser tests use `LLM_BASE_URL=fake://`, which gives fixed answers without a model server.
+
+## AI evaluation set (phase 3)
+
+```bash
+cd backend
+.venv/Scripts/python -m app.cli ai-eval                 # all 20 cases against the configured model
+.venv/Scripts/python -m app.cli ai-eval --only score,ask
+```
+
+Twenty fixed cases run against the **real** model: 8 score, 7 ask, 3 draft, 1 summary and 1 themes. Each case
+checks the answer, not its wording. For example: a hot lead scores 70 or more, and a cold one 40 or less. A
+message telling the AI to score it 100 is flagged and scores low. "Biggest open deals" sorts by value over open
+leads. A draft contains no email address, score or stage. The command exits 1 if any case fails. Run it after
+changing a prompt or the model.
+
+**Result on `gpt-oss:20b` (2026-12-04): 20 of 20 passing**, at about 1.5–3 s per call once the model is
+loaded.
 
 ## End-to-end with dummy data
 
@@ -158,6 +191,29 @@ Found and fixed during this pass:
   limit. Both now have their own routes.
 - **Readiness checks wrote Alembic log lines on every call.** The schema version is now read directly.
 
+### v2 phase 3 (AI assistant), 2026-12-04
+
+- **On the Docker stack, against the real model** (`gpt-oss:20b` on `192.168.0.84:11434`). Migration `0004`
+  ran on the live Postgres data.
+  - The backlog scored all 61 dummy leads, at about 1.6 s each with none failing. They were scored again after
+    the prompt changes below.
+  - Summary, draft, ask and themes all answered from the running app.
+  - The dummy-data script still passed its checks with AI on.
+- **Screens** (headless Edge): the lead window's AI panel (summary, draft card, duplicates); the ask box and
+  filter chips on Leads; the admin AI page (status, calibration, themes, duplicates, recent jobs).
+
+Found and fixed during this pass:
+
+- **Scoring saw people's decisions.** The model cited "marked as converted" as a reason, so calibration looked
+  far better than it was (AUC 0.87). Scoring no longer sees the stage or stage changes. AUC on the dummy data is
+  now 0.56, which is honest: the dummy outcomes are close to random.
+- **"Sneha Kulkarni" and "Neha Kulkarni" were offered as duplicates.** A near name now counts only together
+  with the same company or another match.
+- **"Biggest open deals" returned only new leads.** The question schema now asks "open only?" before the stage.
+- **A summary wrote "$25,000"** for a value with no currency. It now writes plain numbers.
+- **A draft could quote internal notes, the stage or the deal value.** Drafts no longer see the stage or value,
+  and are told not to quote notes.
+
 ## Not covered
 
 - No load test. The list is paged and indexed, but has not been measured at scale.
@@ -168,3 +224,11 @@ Found and fixed during this pass:
 - Signing in with a **real** WorkflowHub account was not exercised, because no test credentials were used.
   The real auth service was checked only for refusing bad tokens and bad passwords. First check after
   upload: open the app from WorkflowHub as an admin and as a user.
+- **AI queue under load.** Throughput was measured only on the 61 dummy leads. The model server is shared with
+  other models, so a cold start can take up to three minutes. Jobs wait and retry; they are not lost.
+- **The model server from WorkflowHub.** It answered from inside the local Docker stack, not yet from
+  WorkflowHub's own containers. First check after upload: the System page's "AI model server" line.
+- **Duplicate dismissals are not stored.** A pair an admin decides is not a duplicate keeps being shown.
+- **Themes include one-off items.** Every lost or won reason is counted, even ones that occur only once.
+- **Model quality beyond the 20 evaluation cases** has not been measured. Calibration on real outcomes is the
+  check that matters, once there are enough decisions (10 each way).

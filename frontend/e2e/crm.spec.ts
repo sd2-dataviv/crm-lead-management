@@ -148,3 +148,55 @@ test('the system page reports health', async ({ page }) => {
   await expect(page.getByText('Database schema')).toBeVisible()
   await expect(page.getByText('Not checked: Backups run in the Docker stack')).toBeVisible()
 })
+
+/* --------------------------------------------- AI assistant (canned answers) */
+test('the assistant scores, summarises and drafts; a person sends', async ({ page, request }) => {
+  const first = `Meera${unique()}`
+  const lead = await createLead(request, ADMIN, {
+    name: `${first} Pillai`, email: `${unique()}@example.com`, message: 'What does the weekend batch cost?',
+  })
+  await actAs(page, ADMIN)
+  await page.goto(`/leads?lead=${lead.id}`)
+  const dialog = page.getByRole('dialog', { name: lead.name })
+  // Scored in the background after it was added; the window picks it up.
+  await expect(dialog.getByText(/Why it scored 64/)).toBeVisible({ timeout: 15_000 })
+  await expect(dialog.getByText(/\(AI/)).toBeVisible()
+
+  await dialog.getByRole('button', { name: 'Summarise' }).click()
+  await expect(dialog.getByTestId('ai-summary')).toContainText('waiting to hear back')
+
+  await dialog.getByRole('button', { name: 'Draft follow-up' }).click()
+  await dialog.getByLabel('What the message should do').fill('Offer a call')
+  await dialog.getByRole('button', { name: 'Write draft' }).click()
+  const draft = dialog.getByTestId('ai-draft')
+  await expect(draft.getByLabel('Message')).toHaveValue(new RegExp(`^Hi ${first},`))
+  await expect(draft.getByRole('link', { name: 'Open in email' })).toHaveAttribute('href', /^mailto:/)
+  await draft.getByLabel('Message').fill(`Hi ${first}, the weekend batch is [price]. Call on Friday?`)
+  await draft.getByRole('button', { name: 'Mark as sent' }).click()
+  await expect(dialog.getByTestId('ai-draft')).toHaveCount(0)
+  await expect(dialog.getByText(`Hi ${first}, the weekend batch is [price]. Call on Friday?`)).toBeVisible()
+})
+
+test('a question in plain English becomes list filters', async ({ page }) => {
+  await actAs(page, ADMIN)
+  await page.goto('/leads')
+  await page.getByLabel('Ask about your leads').fill('my best open leads')
+  await page.getByRole('button', { name: 'Ask' }).click()
+  await expect(page.getByText('Open leads scoring 60 or more, best first.')).toBeVisible()
+  await expect(page.getByText('Score 60+')).toBeVisible()
+  await expect(page.getByText('Open leads', { exact: true })).toBeVisible()
+  await expect(page).toHaveURL(/min_score=60/)
+  await page.getByRole('button', { name: 'Clear', exact: true }).click()
+  await expect(page.getByText('Score 60+')).toHaveCount(0)
+})
+
+test('a user sees no AI admin page; an admin does', async ({ page }) => {
+  await actAs(page, USER)
+  await page.goto('/leads')
+  await expect(page.getByRole('link', { name: 'AI assistant' })).toHaveCount(0)
+  await actAs(page, ADMIN)
+  await page.goto('/ai')
+  await expect(page.getByRole('heading', { name: 'AI assistant' })).toBeVisible()
+  await expect(page.getByText(/Server reachable/)).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Recent jobs' })).toBeVisible()
+})

@@ -144,7 +144,7 @@ export default function Pipeline() {
       )}
 
       {openId != null && (
-        <LeadModal key={openId} leadId={openId} onClose={() => setOpenId(null)} onChanged={board.refetch} />
+        <LeadModal key={openId} leadId={openId} onClose={() => setOpenId(null)} onChanged={board.refetch} onOpenLead={setOpenId} />
       )}
     </>
   )

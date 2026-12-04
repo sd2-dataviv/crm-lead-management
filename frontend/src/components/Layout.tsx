@@ -1,9 +1,6 @@
 import { useEffect, useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
-import {
-  Activity, AlertTriangle, Columns3, LayoutDashboard, LogOut, Menu, Moon, ScrollText, Settings, ShieldCheck, Sun,
-  Target, Users, X,
-} from 'lucide-react'
+import { Activity, AlertTriangle, Columns3, LayoutDashboard, LogOut, Menu, Moon, ScrollText, Settings, ShieldCheck, Sparkles, Sun, Target, Users, X } from 'lucide-react'
 import { DEV_USER_KEY, devUser } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { useTheme } from '../lib/theme'
@@ -14,6 +11,7 @@ const NAV = [
   { to: '/pipeline', label: 'Pipeline', icon: Columns3 },
 ]
 const ADMIN_NAV = [
+  { to: '/ai', label: 'AI assistant', icon: Sparkles },
   { to: '/settings', label: 'Settings', icon: Settings },
   { to: '/audit', label: 'Audit log', icon: ScrollText },
   { to: '/system', label: 'System', icon: Activity },

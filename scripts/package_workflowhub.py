@@ -67,6 +67,8 @@ def ensure_env() -> dict[str, str]:
         fail(f"{where}: POSTGRES_PASSWORD is empty or the example value.")
     if env.get("INTAKE_TOKEN") and len(env["INTAKE_TOKEN"]) < 16:
         fail(f"{where}: INTAKE_TOKEN is too short (16+ characters); or leave it blank and use intake keys.")
+    if env.get("LLM_BASE_URL", "").startswith("fake://") and env.get("AI_ENABLED", "true").lower() != "false":
+        fail(f"{where}: LLM_BASE_URL=fake:// gives canned AI answers — set the real server, or AI_ENABLED=false.")
     if "WFH_AUTH_SERVICE_URL" in env:
         fail(f"{where}: remove WFH_AUTH_SERVICE_URL — WorkflowHub injects it, and this would override it.")
     return env

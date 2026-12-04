@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { ArrowDown, ArrowUp, Download, Plus, Search, Upload, Users, X } from 'lucide-react'
-import { api, type LeadPage, type Summary } from '../lib/api'
+import { ArrowDown, ArrowUp, Download, Plus, Search, Sparkles, Upload, Users, X } from 'lucide-react'
+import { api, type AIJob, type AskOutput, type LeadPage, type Summary } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import { usePeople } from '../lib/people'
 import { useApi } from '../lib/useApi'
-import { SOURCE_LABELS, STATUSES, localToday, money, relativeTime } from '../lib/format'
+import { jobProblem, useAIStatus, waitForJob } from '../lib/ai'
+import { SOURCE_LABELS, STATUSES, localToday, money, relativeTime, titleCase } from '../lib/format'
 import {
-  DueChip, EmptyState, ErrorState, LoadingBlock, PageHeader, PlatformBadge, ScoreBar, StatusChip, Spinner, useToast,
+  DueChip, EmptyState, ErrorState, InlineNotice, LoadingBlock, PageHeader, PlatformBadge, ScoreBar, StatusChip, Spinner,
+  useToast,
 } from '../components/ui'
 import LeadModal from '../components/LeadModal'
 import AddLeadModal from '../components/AddLeadModal'
@@ -29,36 +31,53 @@ const COLUMNS: { label: string; sort?: SortKey; first?: 'asc' | 'desc' }[] = [
   { label: 'Added', sort: 'created_at', first: 'desc' },
 ]
 
+/** Every filter lives in the URL: the dashboard links to them, a filtered list
+ *  can be shared, and a plain-English question sets them. */
+const FILTER_KEYS = ['status', 'open', 'platform', 'source', 'owner', 'min_score', 'q', 'due', 'sort', 'order']
+const SORT_KEYS: SortKey[] = ['score', 'created_at', 'name', 'value_estimate', 'next_action_due']
+
 export default function Leads() {
-  // Stage and follow-up filters live in the URL so the dashboard can link to them.
   const [params, setParams] = useSearchParams()
   const status = params.get('status') ?? ''
+  const open = params.get('open') === '1'
+  const platform = params.get('platform') ?? ''
+  const source = params.get('source') ?? ''
+  const owner = params.get('owner') ?? ''
+  const minScore = params.get('min_score') ?? ''
+  const search = params.get('q') ?? ''
   const due = params.get('due') ?? ''
+  const sortKey = (SORT_KEYS as string[]).includes(params.get('sort') ?? '') ? params.get('sort') as SortKey : 'score'
+  const sort = { key: sortKey, order: params.get('order') === 'asc' ? 'asc' : 'desc' } as { key: SortKey; order: 'asc' | 'desc' }
   // ...and so is the open lead, which makes a lead something you can link to.
   const openId = Number(params.get('lead')) || null
 
-  const [searchText, setSearchText] = useState('')
-  const [search, setSearch] = useState('')
-  const [owner, setOwner] = useState('')
-  const [sort, setSort] = useState<{ key: SortKey; order: 'asc' | 'desc' }>({ key: 'score', order: 'desc' })
+  const [searchText, setSearchText] = useState(search)
   const [page, setPage] = useState(0)
+  const ai = useAIStatus()
+  const [asked, setAsked] = useState<{ text: string; tone: 'info' | 'warn' } | null>(null)
   const [dialog, setDialog] = useState<'add' | 'import' | null>(null)
   const [exporting, setExporting] = useState(false)
   const { isAdmin } = useAuth()
   const people = usePeople()
   const toast = useToast()
 
-  // Wait for a pause in typing before querying.
+  // Wait for a pause in typing before querying; follow the URL when something
+  // else (a question, "clear filters") changes the search.
   useEffect(() => {
-    const t = setTimeout(() => setSearch(searchText.trim()), 300)
+    const t = setTimeout(() => { if (searchText.trim() !== search) setParam('q', searchText.trim()) }, 300)
     return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchText])
-  useEffect(() => setPage(0), [status, due, search, owner, sort])
+  useEffect(() => { if (search !== searchText.trim()) setSearchText(search) }, [search]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const today = localToday()
   const filterQs = useMemo(() => {
     const qs = new URLSearchParams()
     if (status) qs.set('status', status)
+    else if (open) qs.set('open', 'true')
+    if (platform) qs.set('platform', platform)
+    if (source) qs.set('source', source)
+    if (minScore) qs.set('min_score', minScore)
     if (due) { qs.set('due', due); qs.set('today', today) }
     if (search) qs.set('search', search)
     if (owner === '__none__') qs.set('unassigned', 'true')
@@ -66,24 +85,65 @@ export default function Leads() {
     qs.set('sort', sort.key)
     qs.set('order', sort.order)
     return qs.toString()
-  }, [status, due, today, search, owner, sort])
+  }, [status, open, platform, source, minScore, due, today, search, owner, sort.key, sort.order])
+  useEffect(() => setPage(0), [filterQs])
 
   const list = useApi<LeadPage>(`/leads?${filterQs}&limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}`)
   const summary = useApi<Summary>(`/leads/summary?today=${today}`)
   const reload = () => { list.refetch(); summary.refetch() }
 
   const setParam = (key: string, value: string) => {
-    const next = new URLSearchParams(params)
-    if (value) next.set(key, value); else next.delete(key)
-    setParams(next, { replace: true })
+    setParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (value) next.set(key, value); else next.delete(key)
+      // Picking a stage replaces "open leads"; the two never combine.
+      if (key === 'status' && value) next.delete('open')
+      return next
+    }, { replace: true })
+  }
+  const clearFilters = () => {
+    setParams((prev) => {
+      const next = new URLSearchParams(prev)
+      FILTER_KEYS.forEach((k) => next.delete(k))
+      return next
+    }, { replace: true })
+    setSearchText('')
+    setAsked(null)
+  }
+  /** A question's answer, as the list's own filters. */
+  const applyAsk = (out: AskOutput) => {
+    const f = out.filters
+    setParams((prev) => {
+      const next = new URLSearchParams(prev)
+      FILTER_KEYS.forEach((k) => next.delete(k))
+      if (f.status) next.set('status', f.status)
+      else if (f.open) next.set('open', '1')
+      if (f.platform) next.set('platform', f.platform)
+      if (f.source) next.set('source', f.source)
+      if (f.unassigned) next.set('owner', '__none__')
+      else if (f.owner_id) next.set('owner', String(f.owner_id))
+      if (f.min_score) next.set('min_score', String(f.min_score))
+      if (f.search) next.set('q', f.search)
+      if (f.due) next.set('due', f.due)
+      if (f.sort && f.sort !== 'score') next.set('sort', f.sort)
+      if (f.order === 'asc') next.set('order', 'asc')
+      return next
+    }, { replace: true })
   }
   const setOpenId = (id: number | null) => {
     const next = new URLSearchParams(params)
     if (id) next.set('lead', String(id)); else next.delete('lead')
     setParams(next)
   }
-  const toggleSort = (key: SortKey, first: 'asc' | 'desc') =>
-    setSort((s) => (s.key === key ? { key, order: s.order === 'asc' ? 'desc' : 'asc' } : { key, order: first }))
+  const toggleSort = (key: SortKey, first: 'asc' | 'desc') => {
+    const order = sort.key === key ? (sort.order === 'asc' ? 'desc' : 'asc') : first
+    setParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (key === 'score') next.delete('sort'); else next.set('sort', key)
+      if (order === 'desc') next.delete('order'); else next.set('order', order)
+      return next
+    }, { replace: true })
+  }
 
   async function exportCsv() {
     setExporting(true)
@@ -95,7 +155,17 @@ export default function Leads() {
       setExporting(false)
     }
   }
-  const filtered = !!(status || due || search || owner)
+  const filtered = !!(status || open || platform || source || minScore || due || search || owner)
+  const ownerName = (id: string) => id === '__none__' ? 'Unassigned'
+    : people.find((p) => String(p.id) === id)?.full_name || (isAdmin ? `#${id}` : 'Mine')
+  /** Filters the toolbar has no control for: shown as chips you can remove. */
+  const chips = [
+    open && !status && { key: 'open', label: 'Open leads' },
+    platform && { key: 'platform', label: `Platform: ${titleCase(platform)}` },
+    source && { key: 'source', label: `Source: ${SOURCE_LABELS[source] ?? source}` },
+    minScore && { key: 'min_score', label: `Score ${minScore}+` },
+    owner && !isAdmin && { key: 'owner', label: `Owner: ${ownerName(owner)}` },
+  ].filter(Boolean) as { key: string; label: string }[]
   const data = list.data
   const lastPage = data ? Math.max(0, Math.ceil(data.total / PAGE_SIZE) - 1) : 0
 
@@ -122,6 +192,21 @@ export default function Leads() {
         }
       />
 
+      {ai?.enabled && <AskBox onAnswer={(out) => {
+        if (out.understood) { applyAsk(out); setAsked({ text: out.explanation || 'Filters applied.', tone: 'info' }) }
+        else setAsked({ text: out.explanation || 'That is not something the lead list can show.', tone: 'warn' })
+      }} />}
+      {asked && (
+        <div className="mb-3">
+          <InlineNotice tone={asked.tone}>
+            <span className="font-semibold">{asked.tone === 'info' ? 'Your question: ' : 'Could not answer: '}</span>{asked.text}
+            <button className="ml-2 underline" onClick={() => (asked.tone === 'info' ? clearFilters() : setAsked(null))}>
+              {asked.tone === 'info' ? 'Clear' : 'Dismiss'}
+            </button>
+          </InlineNotice>
+        </div>
+      )}
+
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <div className="flex flex-wrap gap-1 card-inset p-1" role="group" aria-label="Filter by stage">
           {[{ key: '', label: 'All' }, ...STATUSES].map((t) => {
@@ -146,7 +231,7 @@ export default function Leads() {
             {Object.entries(DUE_LABELS).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           </select>
           {isAdmin && (
-            <select className="input w-auto" aria-label="Filter by owner" value={owner} onChange={(e) => setOwner(e.target.value)}>
+            <select className="input w-auto" aria-label="Filter by owner" value={owner} onChange={(e) => setParam('owner', e.target.value)}>
               <option value="">Any owner</option>
               <option value="__none__">Unassigned</option>
               {people.map((p) => <option key={p.id} value={p.id}>{p.full_name || p.email}</option>)}
@@ -165,6 +250,16 @@ export default function Leads() {
             )}
           </div>
         </div>
+        {chips.length > 0 && (
+          <div className="flex w-full flex-wrap gap-2">
+            {chips.map((c) => (
+              <span key={c.key} className="chip bg-brand-500/10 text-brand-800 dark:text-brand-200">
+                {c.label}
+                <button aria-label={`Remove filter ${c.label}`} onClick={() => setParam(c.key, '')}><X className="h-3 w-3" /></button>
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       {list.loading && !data && <div className="card"><LoadingBlock label="Loading leads…" rows={4} /></div>}
@@ -179,7 +274,7 @@ export default function Leads() {
               ? 'Try clearing the filters or the search.'
               : 'Add someone by hand, import a CSV, or connect another system to the intake endpoint.'}
             action={filtered
-              ? <button onClick={() => { setParams({}, { replace: true }); setSearchText(''); setOwner('') }} className="btn-ghost btn-sm">Clear filters</button>
+              ? <button onClick={clearFilters} className="btn-ghost btn-sm">Clear filters</button>
               : <button onClick={() => setDialog('add')} className="btn-primary btn-sm"><Plus className="h-3 w-3" /> Add a lead</button>}
           />
         </div>
@@ -255,7 +350,7 @@ export default function Leads() {
       )}
 
       {openId != null && (
-        <LeadModal key={openId} leadId={openId} onClose={() => setOpenId(null)} onChanged={reload} />
+        <LeadModal key={openId} leadId={openId} onClose={() => setOpenId(null)} onChanged={reload} onOpenLead={setOpenId} />
       )}
       {dialog === 'add' && (
         <AddLeadModal
@@ -266,5 +361,44 @@ export default function Leads() {
       )}
       {dialog === 'import' && <ImportModal onClose={() => setDialog(null)} onImported={reload} />}
     </>
+  )
+}
+
+/** A question in plain English, answered as the list's own filters (AI-6). */
+function AskBox({ onAnswer }: { onAnswer: (out: AskOutput) => void }) {
+  const [question, setQuestion] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const ask = async () => {
+    if (question.trim().length < 3 || busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      const job = await api.post<AIJob<AskOutput>>('/ai/ask', { question: question.trim() })
+      const done = await waitForJob<AskOutput>(job.id)
+      const problem = jobProblem(done)
+      if (problem) setError(problem)
+      else onAnswer(done.output)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="mb-3">
+      <form className="relative" onSubmit={(e) => { e.preventDefault(); ask() }}>
+        <Sparkles className="pointer-events-none absolute left-3 top-1/2 z-10 h-4 w-4 -translate-y-1/2 text-brand-500" />
+        <input
+          className="input pl-9 pr-24" maxLength={300} aria-label="Ask about your leads"
+          placeholder="Ask in plain English, e.g. hot leads from Instagram that nobody owns"
+          value={question} onChange={(e) => setQuestion(e.target.value)}
+        />
+        <button type="submit" className="btn-primary btn-sm absolute right-1.5 top-1/2 -translate-y-1/2" disabled={busy || question.trim().length < 3}>
+          {busy ? <Spinner className="h-3 w-3" /> : null} {busy ? 'Thinking' : 'Ask'}
+        </button>
+      </form>
+      {error && <p className="mt-1.5 text-sm text-red-700" role="alert">{error}</p>}
+    </div>
   )
 }

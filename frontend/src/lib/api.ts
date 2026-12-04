@@ -178,6 +178,9 @@ export interface Lead {
   status: LeadStatus
   score: number
   score_reason: string
+  /** 'ai', 'person', or '' (the sender or an import). */
+  score_source: '' | 'ai' | 'person'
+  ai_scored_at: string | null
   qualified_by: string
   qualified_at: string | null
   disqualified_reason: string
@@ -245,6 +248,7 @@ export interface ImportResult {
   error_count: number
   ignored_columns: string[]
   unknown_owners: string[]
+  ai_scoring_queued?: number
 }
 
 /* ------------------------------------------------------------ admin types */
@@ -295,7 +299,7 @@ export interface SystemInfo {
   status: 'ok' | 'degraded' | 'down'
   version: string
   auth_mode: string
-  checks: Record<'database' | 'schema' | 'auth_service' | 'backups', Check>
+  checks: Record<'database' | 'schema' | 'auth_service' | 'backups' | 'ai', Check>
   recent_errors: { at: string; logger: string; message: string; request_id: string; error?: string; where?: string }[]
 }
 
@@ -315,3 +319,107 @@ export type BackupStatus =
       pending: { backup: boolean; restore: { file: string; requested_by: string; requested_at: string } | null }
       files: BackupFile[]
     }
+
+/* --------------------------------------------------------------- AI types */
+export type AIJobKind = 'score' | 'summary' | 'draft' | 'ask' | 'themes'
+export type AIJobStatus = 'queued' | 'running' | 'done' | 'failed' | 'skipped'
+
+export interface AIJob<O = Record<string, any>> {
+  id: number
+  kind: AIJobKind
+  status: AIJobStatus
+  trigger: string
+  lead_id: number | null
+  params: Record<string, any>
+  requested_by_label: string
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+  attempts: number
+  error: string
+  model: string
+  prompt_version: string
+  input_hash: string
+  output: O
+  tokens_in: number
+  tokens_out: number
+  duration_ms: number
+  review: '' | 'sent' | 'discarded'
+  reviewed_by_label: string
+  reviewed_at: string | null
+}
+
+export interface ScoreOutput { score: number; reason: string; signals: string[]; manipulation_attempt: boolean; applied?: boolean }
+export interface SummaryOutput { summary: string; since_last_contact: string; next_step: string }
+export interface DraftOutput { language: string; subject: string; body: string; channel: 'email' | 'whatsapp' }
+export interface AskFilters {
+  status?: LeadStatus; open?: boolean; platform?: string; source?: string; owner_id?: number; unassigned?: boolean
+  min_score?: number; search?: string; due?: 'overdue' | 'today' | 'week'; sort?: string; order?: 'asc' | 'desc'
+}
+export interface AskOutput { understood: boolean; filters: AskFilters; explanation: string }
+export interface Theme { group: 'lost' | 'disqualified' | 'won'; name: string; description: string; count: number; share: number; lead_ids: number[] }
+export interface ThemesOutput { themes: Theme[]; summary: string; totals: Record<'lost' | 'disqualified' | 'won', number> }
+
+export interface AIServer { ok: boolean; model: string; loaded?: boolean; error?: string; ms?: number }
+export interface AIStatus {
+  enabled: boolean
+  auto_score: boolean
+  model: string
+  server: AIServer | null
+  queue: number
+  used_today: number
+  daily_limit: number
+  languages: string[]
+  channels: string[]
+}
+
+export interface LeadAI {
+  enabled: boolean
+  score: AIJob<ScoreOutput> | null
+  summary: AIJob<SummaryOutput> | null
+  summary_stale: boolean
+  drafts: AIJob<DraftOutput>[]
+  pending: AIJob[]
+  can_draft: boolean
+}
+
+export interface LeadBrief {
+  id: number; name: string; email: string; phone: string; company: string; handle: string; platform: string
+  status: LeadStatus; score: number; owner_name: string; created_at: string
+}
+export interface DuplicateCandidate { lead: LeadBrief; confidence: number; reasons: string[] }
+export interface DuplicatePair { keep: LeadBrief; other: LeadBrief; confidence: number; reasons: string[] }
+
+export interface AISettings {
+  enabled: boolean
+  enabled_globally: boolean
+  auto_score: boolean
+  daily_limit: number
+  daily_limit_default: number
+  daily_limit_overridden: boolean
+  used_today: number
+  queue: number
+  paused: boolean
+  model: string
+  server_url: string
+  reasoning: string
+  server: AIServer | null
+  last_7_days: Record<string, { done: number; failed: number; skipped: number; queued: number; running: number; avg_ms: number | null; tokens_in: number; tokens_out: number }>
+  unscored_leads: number
+}
+
+export interface Calibration {
+  decided: number
+  passed: number
+  disqualified: number
+  won: number
+  with_score_at_decision: number
+  ai_scored: number
+  auc: number | null
+  current_threshold: number
+  agreement_at_current: number | null
+  bands: { band: string; from: number; to: number; decided: number; pass_rate: number | null; win_rate: number | null }[]
+  months: { month: string; decided: number; auc: number | null; pass_rate: number }[]
+  suggestion: { threshold: number; j: number; keeps_passed: number; lets_in_failed: number } | null
+  needed_each_side: number
+}

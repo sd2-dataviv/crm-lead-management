@@ -11,6 +11,9 @@
                                       │  Alembic migrations run at startup
                                       ▼
                        WorkflowHub auth service  (GET /tokens/details)
+
+ FastAPI (api) ── AI worker thread ── POST /api/chat ──▶  Ollama on the office network (gpt-oss:20b)
+                  (ai_jobs queue in the same database)
 ```
 
 On WorkflowHub, the platform's gateway sits in front of `web`, serves HTTPS and passes the signed-in person's
@@ -30,6 +33,14 @@ backend/app/
   api/v1/users.py        GET /users (admin) — people a lead can be assigned to
   api/v1/intake.py       POST /intake/leads (X-Intake-Token = an intake key; rate-limited)
   api/v1/admin.py        settings · intake keys · erasure block list · audit log · system · backups
+  api/v1/ai.py           AI: status · jobs · ask · per-lead score/summary/draft/duplicates/merge · admin page
+  ai/llm.py              the Ollama client (JSON-schema output), a canned stand-in (fake://), cached status
+  ai/guard.py            what the model may see: scrubbing, placeholders, untrusted-data framing
+  ai/tasks.py            score · summary · draft · ask · themes: prompt, schema, checks, apply
+  ai/jobs.py             queue: enqueue, limits, claim, retries/pause, reuse by input hash, worker thread
+  ai/duplicates.py       rule-based fuzzy duplicates (AI-7)
+  ai/calibration.py      score vs decisions: bands, AUC, threshold suggestion (AI-2)
+  ai/evals.py            the evaluation set (`python -m app.cli ai-eval`)
   services/identity.py        the organisation; create/update a user from the platform; role from CRM_ADMIN_EMAILS
   services/audit.py           record / search / prune audit events (ids only, never personal data)
   services/intake_keys.py     create · authenticate · rotate · revoke
@@ -46,8 +57,9 @@ backend/app/
   schemas/lead.py        request/response validation
   cli.py                 migrate · seed-demo · import-marketing-os
 frontend/src/
-  pages/Dashboard.tsx  Leads.tsx  Pipeline.tsx  Settings.tsx  Audit.tsx  System.tsx (admin)
-  components/LeadModal.tsx  AddLeadModal.tsx  ImportModal.tsx  SignIn.tsx  ui.tsx  Layout.tsx
+  pages/Dashboard.tsx  Leads.tsx (with the Ask box)  Pipeline.tsx  AI.tsx  Settings.tsx  Audit.tsx  System.tsx (admin)
+  components/LeadModal.tsx  AiPanel.tsx  AddLeadModal.tsx  ImportModal.tsx  SignIn.tsx  ui.tsx  Layout.tsx
+  lib/ai.ts            job polling, AI status
   lib/platformAuth.ts  finds the platform token (gate script, #sso_token), password sign-in, sign-out
   lib/auth.tsx         session state: who is signed in, isAdmin
 frontend/e2e/                Playwright journeys (dev-mode API on a fresh SQLite file)
@@ -72,8 +84,8 @@ Routes stay thin; every rule lives in `leads_service`, so the API, CLI and tests
 | `owner_id`, `created_by_id` (v2, FK → `users`) | Replace the free-text `owner`. Together they decide who can see a lead. Deleting a user sets them to null rather than deleting leads. |
 
 **`lead_activities`** — the timeline, replacing the original's org-wide `audit_logs` table for lead events.
-`kind` is either human-logged (`note`, `call`, `email`, `meeting`) or system-recorded (`created`, `status`,
-`updated`, `merged`). It also carries `external_ref` when an intake item was merged into an existing lead, so
+`kind` is either human-logged (`note`, `call`, `email`, `meeting`, `message`) or system-recorded (`created`,
+`status`, `updated`, `merged`, `ai`). It also carries `external_ref` when an intake item was merged into an existing lead, so
 re-sending that item is recognised.
 
 **`users`** — one row per person who has signed in. `platform_id` (the token's `sub`, unique) is the
@@ -97,6 +109,12 @@ timeline entries. **`organizations.promote_threshold`** — the admin's override
 Migration `0003` adds all of these. Existing leads get consent `unknown`. On SQLite, migrations run with foreign
 keys off. Batch mode rebuilds tables by dropping them, and with enforcement on that cascaded and deleted child
 rows (`test_migrations` guards this).
+
+**`ai_jobs`** (v2 phase 3) — the AI queue and its record; see *AI assistant* below. `lead_id` cascades on delete.
+**`leads.score_source`** (`ai` / `person` / `""`) and **`leads.ai_scored_at`**; **`organizations.ai_enabled`**,
+**`ai_auto_score`** and **`ai_daily_limit`** (NULL means `AI_DAILY_JOB_LIMIT`). Timeline kinds gain `message`
+(a WhatsApp or DM sent) and `ai` (the AI's score). Migration `0004` adds them. Existing leads get
+`score_source = ""`, so the AI may score them.
 
 **`organizations`** — one per deployment (WorkflowHub runs one copy of the app per organisation). Every query
 is still scoped by `org_id`.
@@ -187,6 +205,37 @@ events carry the same request id, so a support question ties together the log li
 starting together queue rather than race. With `RUN_MIGRATIONS=false`, startup only checks that the schema is
 at head and refuses to start otherwise; `python -m app.cli migrate` then runs as a separate step.
 
+## AI assistant (v2 phase 3)
+
+```
+ request ──▶ enqueue(ai_jobs: queued) ──▶ 202 + job ─── browser polls GET /ai/jobs/{id}
+                    │ wakes
+                    ▼
+ worker thread: claim (UPDATE … WHERE status='queued') ─▶ task.prompt()  ─▶ same input hash done before? reuse
+                    │                                         │ guard: scrub, placeholders, <data> framing
+                    ▼                                         ▼
+               task.parse() ◀── JSON (schema-constrained) ── Ollama /api/chat (think: low, temperature 0)
+                    │ pydantic checks, clamps, allowed values
+                    ▼
+               task.apply(): score → lead.score (+ timeline);  draft → fill {first_name}/{sender_name};
+                             ask → "me" → the asker's id;      summary/themes → stored only
+```
+
+- **One table, `ai_jobs`, is both the queue and the record.** Each row holds the request (kind, lead,
+  parameters, who asked and why), the queue state (priority, attempts, `run_after`) and the result (output,
+  model, prompt version, input hash, tokens, time, and a person's review of a draft). Jobs about a lead are
+  deleted with it.
+- **Priority.** A question (30) beats a draft or summary (20) and a requested re-score (20), then themes (10),
+  then background scoring (0).
+- **Outages.** An unreachable server pauses the whole queue for 30 s, doubling to 5 min, rather than spending
+  every job's retries. Background jobs do not use up attempts while they wait (they give up after a day); a
+  person's request fails after 2 tries, so they see a message. A job left "running" by a crash is re-queued.
+- **Who set the score.** `leads.score_source` is `ai`, `person` or `""` (the sender or an import).
+  `ai_scored_at` records when the AI last scored the lead. The stage change records `score` in its metadata,
+  so calibration uses the score at the moment of the decision.
+- **Running more than one API process** is safe: claiming is a conditional update, so two workers never run
+  the same job. Limits are counted in the database, except the per-person request rate, which is in memory.
+
 ## Key decisions
 
 | Decision | Reasoning |
@@ -210,12 +259,18 @@ at head and refuses to start otherwise; `python -m app.cli migrate` then runs as
 | **No personal data in the audit log** (phase 2) | The log must outlive erasure and be safe to show to admins. Lead ids are enough to answer "who exported what, and when". Searches are recorded as "search used", not the text. |
 | **Erasure blocks by hashed identifiers** (phase 2) | Without a block list, the next intake push re-creates the person. One-way digests stop that without keeping their details. |
 | **Backups through the app, not a shell** (phase 2) | WorkflowHub gives the owner a Logs tab, not a terminal. Download, upload and restore are admin actions, audited and confirmed. |
+| **A self-hosted model, run as background jobs** (phase 3) | The agreed model runs on the office server, so no lead data goes to an outside AI service. Calls take seconds, or more when the model is cold, so no request waits on one. |
+| **Schema-constrained JSON, then checked again** (phase 3) | Ollama restricts the answer to a JSON Schema, which makes parse failures rare. A schema is still a request, not a proof, so pydantic checks every answer, values are clamped, and choices are checked against what the app allows. |
+| **Placeholders for names** (phase 3) | A draft needs to greet someone, but the model does not need to know who. It writes `{first_name}`, and the app fills it in. |
+| **Scoring sees evidence, not decisions** (phase 3) | With the stage visible, the model cited "marked as converted" as evidence, and calibration measured the score against itself (AUC 0.87, falling to 0.56 once removed). |
+| **Duplicates by rules, not the model** (phase 3) | Phone and email formats, name order and initials are well-defined problems. Rules are instant, explainable and private. The model adds nothing but latency. |
+| **The CRM never sends a message** (phase 3) | Sending would need a mail or WhatsApp integration, and would put a model's text in front of a customer. A person sends from their own account and marks it sent. |
 
 ## API summary
 
 | Method & path | Purpose |
 |---|---|
-| `GET /api/v1/leads` | Paged list of the leads the caller may see. Filters: `status`, `platform`, `source`, `owner_id`, `unassigned`, `min_score`, `search`, `due` (`overdue`/`today`/`week`) + `today`; `sort`, `order`, `limit`, `offset`. |
+| `GET /api/v1/leads` | Paged list of the leads the caller may see. Filters: `status`, `open`, `platform`, `source`, `owner_id`, `unassigned`, `min_score`, `search`, `due` (`overdue`/`today`/`week`) + `today`; `sort`, `order`, `limit`, `offset`. |
 | `GET /api/v1/leads/summary?today=` | Dashboard numbers. |
 | `GET /api/v1/leads/board?per_column=` | Pipeline columns. |
 | `GET /api/v1/leads/export?…` | **Admin.** CSV of everything matching the list filters. |
@@ -234,7 +289,21 @@ at head and refuses to start otherwise; `python -m app.cli migrate` then runs as
 | `GET /api/v1/audit`, `GET /api/v1/audit/actions` | **Admin.** Paged audit events; filters `action` (exact, or a prefix such as `lead`), `actor_id`, `target_type`, `target_id`, `since`, `until`. |
 | `GET /api/v1/system` | **Admin.** Readiness checks plus recent errors. |
 | `GET /api/v1/backups`, `POST …/run`, `GET …/download?name=`, `POST …/upload`, `POST …/restore` | **Admin.** Backups; restore needs `{"name", "confirm": "RESTORE"}`. |
-| `GET /health/ready` | Readiness: database, schema, sign-in service, backups; 503 when the app cannot serve. |
+| `GET /api/v1/ai/status` | What the assistant can do now: on/off, model, server state, queue, today's use and limit. |
+| `GET /api/v1/ai/jobs/{id}` | A job and its output (the requester, anyone who can see its lead, or an admin). |
+| `POST /api/v1/ai/ask` | `{question}` → a job whose output is `{understood, filters, explanation}`. |
+| `POST /api/v1/ai/jobs/{id}/review` | `{action: sent\|discarded, subject, body}` for a draft; "sent" logs the final text on the timeline. |
+| `GET /api/v1/leads/{id}/ai` | Latest score, summary (plus `summary_stale`), open drafts, pending jobs, `can_draft`. |
+| `POST /api/v1/leads/{id}/ai/score`, `…/ai/summary`, `…/ai/draft` | Queue a job (202). Draft: `{channel: email\|whatsapp, language, goal}`; 409 when consent is withdrawn. |
+| `GET /api/v1/leads/{id}/duplicates` | Likely duplicates among the leads the caller can see, with confidence and reasons. |
+| `POST /api/v1/leads/{id}/merge` | **Admin.** `{other_id}`: fold that lead into this one. |
+| `GET` / `PATCH /api/v1/ai/settings` | **Admin.** On/off, automatic scoring, daily limit; usage for the last 7 days. |
+| `POST /api/v1/ai/backlog` | **Admin.** Queue scoring for every lead not yet scored by the AI or a person. |
+| `GET /api/v1/ai/jobs?kind=&status=` | **Admin.** Recent jobs with model, prompt version and timing. |
+| `GET /api/v1/ai/calibration` | **Admin.** Score bands, AUC, monthly trend, threshold suggestion. |
+| `POST` / `GET /api/v1/ai/themes` | **Admin.** Run / read win-loss themes. |
+| `GET /api/v1/ai/duplicates` | **Admin.** Likely duplicate pairs across all leads. |
+| `GET /health/ready` | Readiness: database, schema, sign-in service, backups, AI server; 503 only when the app cannot serve. |
 | `GET /api/auth/platform-config` | `{sso_enabled, auth_mode}` — read by the platform's gateway. |
 | `POST /api/auth/platform-session` | Exchanges a platform token for the session details (user, role, organisation). |
 | `POST /api/auth/login` | `{email, password}` → checked by the platform; returns the same session details, with its token. |

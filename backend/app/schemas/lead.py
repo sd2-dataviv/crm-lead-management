@@ -96,7 +96,7 @@ class StatusRequest(BaseModel):
 
 
 class ActivityCreate(BaseModel):
-    kind: Literal["note", "call", "email", "meeting"] = "note"
+    kind: Literal["note", "call", "email", "meeting", "message"] = "note"
     body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=10_000)]
 
 
@@ -128,6 +128,8 @@ class LeadOut(LeadFields):
     status: str
     score: float
     score_reason: str = ""
+    score_source: str = ""
+    ai_scored_at: datetime | None = None
     qualified_by: str = ""
     qualified_at: datetime | None = None
     disqualified_reason: str = ""

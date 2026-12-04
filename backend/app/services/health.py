@@ -4,6 +4,7 @@
   schema        is the database at the code's migration    → failure = down
   auth_service  can we reach WorkflowHub's auth service    → failure = degraded
   backups       is the backup service alive and current    → failure = degraded
+  ai            can we reach the model server (if AI is on) → failure = degraded
 
 "down" means the app cannot serve (503); "degraded" means it serves but
 something needs attention.
@@ -98,11 +99,20 @@ def _backups() -> dict:
     }
 
 
+def _ai() -> dict:
+    if not settings.AI_ENABLED:
+        return {"ok": True, "skipped": "AI_ENABLED is false"}
+    from app.ai import llm
+
+    return llm.cached_status()
+
+
 def readiness() -> dict:
     checks = {"database": _database()}
     checks["schema"] = _schema() if checks["database"]["ok"] else {"ok": False, "error": "database down"}
     checks["auth_service"] = _auth_service()
     checks["backups"] = _backups()
+    checks["ai"] = _ai()
     if not (checks["database"]["ok"] and checks["schema"]["ok"]):
         overall = "down"
     elif not all(c["ok"] for c in checks.values()):

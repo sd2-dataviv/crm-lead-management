@@ -7,6 +7,10 @@ and an intake API so ai-marketing-os (or any web form) can keep feeding it.
 The rule it keeps from the original: **the AI scores, a human qualifies.** A score never moves a lead; every
 stage change records who made it, and closing a lead as disqualified or lost needs a reason.
 
+An [AI assistant](#ai-assistant) runs on the company's own model server (Ollama, `gpt-oss:20b`). It scores
+leads, summarises them, drafts follow-ups for a person to send, turns plain-English questions into list
+filters, spots duplicates, and checks whether its scores predict what people decide.
+
 It is hosted on **WorkflowHub** as an application. People sign in with their WorkflowHub account. See
 [Deploy to WorkflowHub](#deploy-to-workflowhub).
 
@@ -113,7 +117,53 @@ See [.env.example](.env.example).
 | `AUDIT_RETENTION_DAYS` | 365 | Audit events older than this are deleted daily. |
 | `BACKUP_INTERVAL_HOURS`, `BACKUP_KEEP` | 24, 14 | How often the backup service dumps the database, and how many dumps it keeps. |
 | `BACKUP_UPLOAD_MAX_MB` | 200 | Largest backup an admin can upload to restore. |
+| `AI_ENABLED` | `true` | `false` switches every AI feature off for the deployment. Admins can also switch it off on the **AI assistant** page. |
+| `LLM_BASE_URL`, `LLM_MODEL` | `http://192.168.0.84:11434`, `gpt-oss:20b` | The self-hosted Ollama server and model. `fake://` gives canned answers (browser tests, demos). |
+| `LLM_TIMEOUT_SECONDS`, `LLM_REASONING`, `LLM_CONTEXT_TOKENS` | 180, `low`, 8192 | Per call, including loading the model when it is cold; gpt-oss reasoning effort; context window. |
+| `AI_DAILY_JOB_LIMIT` | 1000 | AI jobs per organisation per day. Admins can lower it. |
+| `AI_WORKER` | `true` | Run the AI job worker inside the API process. |
 | `VITE_CURRENCY` (frontend build) | ₹ | |
+
+## AI assistant
+
+The model runs on the company's own Ollama server, so **no lead data goes to an outside AI service**. Work runs
+as background jobs: a request returns at once and the page checks back. A call usually takes 1–3 seconds,
+and longer when the server has to load the model first.
+
+| What | Where | How it works |
+|---|---|---|
+| **Scoring** (AI-1) | automatic | Every new lead, and every lead with new activity, gets a 0–100 intent score and a reason. A score a person typed in stands: the AI stops re-scoring that lead until someone presses **Re-score**. |
+| **Summary** (AI-3) | lead window → **Summarise** | What they want and where things stand, what changed since the last contact, and a suggested next step. Marked out of date when new activity arrives. |
+| **Drafted follow-ups** (AI-4) | lead window → **Draft follow-up** | An email or WhatsApp message in their language, or one you pick. You edit it and send it from your own email or WhatsApp, then **Mark as sent** puts the final text on the timeline. The CRM never sends anything itself. There are no drafts for someone who withdrew consent. |
+| **Ask** (AI-6) | top of **Leads** | "Hot leads from Instagram nobody owns" becomes the list's own filters (stage, platform, owner, score, due date, sort). The model never sees a lead and writes no SQL. |
+| **Duplicates** (AI-7) | lead window; **AI assistant** page | The same person under different formats: phone numbers, Gmail dots and `+tags`, reordered names, initials, the same handle on two platforms. Rule-based, not the model. Admins can **Merge**. |
+| **Calibration** (AI-2) | **AI assistant** page | Pass and win rates per score band, AUC (how well the score separates leads people passed from those they turned down), and a suggested promotion threshold once there are 10 decisions each way. |
+| **Win/loss themes** (AI-9) | **AI assistant** page | Groups the lost and not-a-fit reasons people wrote, and what won leads asked for. Counts are computed from the reasons themselves, not taken from the model's text. |
+
+**Guardrails (AI-11)**
+
+- **The model gets the least personal data needed.** It never sees an email address, phone number or handle,
+  and these are also scrubbed out of messages and notes. The person's name reaches it only as a `{first_name}`
+  placeholder, which is filled in after the model answers.
+- **Lead messages are untrusted text.** They are passed as data inside delimiters, behind a system prompt that
+  says never to follow instructions in them. Attempts to steer the score are flagged on the lead.
+- **Answers are checked.** Each answer must match a schema and is checked again: values are clamped,
+  question filters are checked against the allowed values, and theme counts are recomputed.
+- **Scoring never sees the stage people chose.** A score cannot simply echo a decision, so calibration measures
+  something real.
+- **People decide.** A score never moves a lead, and drafts are sent by a person.
+- **Every output is traceable.** It is stored with the model, the prompt version and a hash of the exact input.
+  An identical call reuses the earlier answer.
+- **Erasure covers AI output.** Erasing a person deletes what the AI wrote about them, and **Personal data**
+  includes it.
+- **Limits.** `AI_DAILY_JOB_LIMIT` caps jobs per organisation per day (admins can lower it), and each person may
+  make 20 requests a minute.
+- **Outages.** If the server is unreachable, the queue pauses and retries. A person's request fails with a
+  message; background scoring waits up to a day.
+- **Evaluation set.** `python -m app.cli ai-eval` runs fixed cases against the configured model and prints a
+  pass or fail for each. Run it before changing the model or a prompt. The cases include obvious intent and
+  non-intent, Hinglish, a lead that went quiet, prompt injection, off-topic questions, links planted in a
+  message, a Hindi WhatsApp reply and theme counts.
 
 ## Running it in production
 
@@ -158,8 +208,8 @@ and is kept for `AUDIT_RETENTION_DAYS`.
 ### Health and logs
 
 - `GET /health` is liveness. Docker's healthcheck uses it.
-- `GET /health/ready` checks the database, the schema version, the WorkflowHub sign-in service and backups. It
-  answers 503 only when the app cannot serve. **System** shows the same checks.
+- `GET /health/ready` checks the database, the schema version, the WorkflowHub sign-in service, backups and the
+  AI model server. It answers 503 only when the app cannot serve. **System** shows the same checks.
 - Every response carries an `X-Request-ID`. Each request writes one log line with that id, the user id, the
   status and the time taken. Query strings are not logged, because they can hold search text.
 - An unexpected error returns *"Something went wrong… Reference: <id>"*. The same id is on the log line, and
@@ -205,7 +255,8 @@ change) plus [docker-compose.yml](docker-compose.yml), with `web` as the user-fa
    [deploy/workflowhub.env.example](deploy/workflowhub.env.example), with a generated database password. It
    then stops and asks you to fill in the settings. The file is gitignored.
 2. Put the admins' emails in `CRM_ADMIN_EMAILS` in that file. Do **not** set `WFH_AUTH_SERVICE_URL`; the
-   platform supplies it.
+   platform supplies it. `LLM_BASE_URL` must be an address the app's containers can reach (the default is the
+   Ollama server on the office network); set `AI_ENABLED=false` to deploy without AI.
 3. Run the script again. It checks `node.yaml`, the compose file and the settings, and refuses to build if
    anything the platform would reject is wrong. Then it writes `dist/crm-lead-management-workflowhub.zip`.
    The zip contains the code with `deploy/workflowhub.env` as its `.env`. It leaves out tests, `node_modules`,
@@ -272,7 +323,14 @@ cd frontend && npm run build
 cd frontend && npm run e2e                           # browser tests (see below)
 ```
 
-The backend tests use a fake WorkflowHub auth service, so they need no network.
+The backend tests use a fake WorkflowHub auth service and a fake model server, so they need no network.
+
+The **AI evaluation set** runs against the real model server instead:
+
+```bash
+cd backend && .venv/Scripts/python -m app.cli ai-eval            # all cases
+cd backend && .venv/Scripts/python -m app.cli ai-eval --only ask # one task
+```
 
 **Browser tests** (Playwright) start their own API, in dev mode on a fresh SQLite file, plus a Vite server. They
 then drive the main journeys:
@@ -281,7 +339,10 @@ then drive the main journeys:
 - what a user can and cannot see;
 - an intake key from creation to revocation;
 - erasure, consent and the pipeline drag-and-drop;
-- the System page.
+- the System page;
+- the AI assistant: scoring, summary, a draft marked as sent, a question turned into filters, and the admin page.
+
+The browser tests use the canned model (`LLM_BASE_URL=fake://`), so they need no model server.
 
 They need the backend virtualenv (`backend/.venv`) and a browser: run `npx playwright install chromium` once, or
 use one already installed with `PW_CHANNEL=msedge npm run e2e`.

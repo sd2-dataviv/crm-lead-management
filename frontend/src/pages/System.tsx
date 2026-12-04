@@ -7,6 +7,7 @@ import { ErrorState, InlineNotice, LoadingBlock, Modal, PageHeader, Spinner, use
 
 const CHECK_LABELS: Record<string, string> = {
   database: 'Database', schema: 'Database schema', auth_service: 'WorkflowHub sign-in service', backups: 'Backups',
+  ai: 'AI model server',
 }
 
 const size = (n: number) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`)
@@ -62,6 +63,7 @@ function Health({ info, onRefresh }: { info: SystemInfo; onRefresh: () => void }
                   : key === 'backups' ? (c.overdue ? 'The last backup is overdue or failed.'
                     : !c.service_alive ? 'The backup service is not running.'
                     : c.last_backup_at ? `Last backup ${relativeTime(c.last_backup_at)}` : 'No backup yet.')
+                  : key === 'ai' ? `${c.model}${c.loaded ? ', loaded' : ', not loaded yet (the first request will be slower)'}`
                   : c.ms !== undefined ? `Answered in ${c.ms} ms` : 'OK'}
               </p>
             </div>

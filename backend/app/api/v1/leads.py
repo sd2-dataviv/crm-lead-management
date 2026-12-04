@@ -10,9 +10,10 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.ai import jobs as ai_jobs
 from app.api.deps import get_current_user, require_admin
 from app.db.session import get_db
-from app.models.enums import LeadSource, LeadStatus
+from app.models.enums import OPEN_STATUSES, LeadSource, LeadStatus
 from app.models.lead import Lead
 from app.models.org import User
 from app.schemas.lead import (
@@ -49,6 +50,7 @@ class LeadFilters:
     def __init__(
         self,
         status_filter: LeadStatus | None = Query(None, alias="status"),
+        open_only: bool = Query(False, alias="open", description="Only leads still being worked."),
         platform: str | None = Query(None, max_length=32),
         source: LeadSource | None = None,
         owner_id: int | None = Query(None, ge=1),
@@ -61,6 +63,7 @@ class LeadFilters:
         order: Literal["asc", "desc"] = "desc",
     ):
         self.status = status_filter
+        self.open = open_only
         self.platform = platform
         self.source = source
         self.owner_id = owner_id
@@ -76,6 +79,8 @@ class LeadFilters:
         query = leads_service.scoped(db.query(Lead), org_id, user)
         if self.status:
             query = query.filter(Lead.status == self.status)
+        elif self.open:
+            query = query.filter(Lead.status.in_(list(OPEN_STATUSES)))
         if self.platform:
             query = query.filter(Lead.platform == self.platform.lower())
         if self.source:
@@ -109,6 +114,8 @@ class LeadFilters:
                if getattr(self, k) not in (None, "")}
         if self.unassigned:
             out["unassigned"] = True
+        if self.open:
+            out["open"] = True
         if self.search:
             out["search"] = True
         return {k: str(v) for k, v in out.items()}
@@ -218,11 +225,13 @@ def import_leads(
             detail="No name, email or handle column found — there is nothing to identify a lead by.",
         )
     result = leads_service.import_rows(db, user.organization_id, rows, actor=user)
+    lead_ids = result.pop("lead_ids")
     result["ignored_columns"] = ignored
     audit.record(db, user.organization_id, "lead.import", actor=user, target_type="lead",
                  summary=f"Imported {result['created']} lead(s) from a CSV of {len(rows)} row(s)",
                  detail={"rows": len(rows), "created": result["created"],
                          "skipped_duplicates": result["skipped_duplicates"], "errors": result["error_count"]})
+    result["ai_scoring_queued"] = ai_jobs.auto_score(db, user.organization_id, lead_ids, "import")
     return result
 
 
@@ -270,7 +279,11 @@ def create_lead(
     data["created_by_id"] = user.id
     if data.get("owner_id") is None and not user.is_admin:
         data["owner_id"] = user.id
-    return leads_service.create_lead(db, org_id, data, actor_label=label(user))
+    if payload.score:
+        data["score_source"] = "person"  # typed in by whoever added it
+    lead = leads_service.create_lead(db, org_id, data, actor_label=label(user))
+    ai_jobs.auto_score(db, org_id, [lead.id], "created")
+    return lead
 
 
 @router.get("/{lead_id}", response_model=LeadDetail)
@@ -287,7 +300,7 @@ def personal_data(lead_id: int, db: Session = Depends(get_db), admin: User = Dep
     audit.record(db, admin.organization_id, "lead.personal_data_export", actor=admin,
                  target_type="lead", target_id=lead.id, summary=f"Downloaded the personal data of lead #{lead.id}")
     return JSONResponse(
-        privacy.export(lead),
+        privacy.export(lead, db),
         headers={"Content-Disposition": f'attachment; filename="lead-{lead.id}-personal-data.json"'},
     )
 
@@ -363,7 +376,10 @@ def log_activity(
 ):
     """Add a note, call, email or meeting to the lead's timeline."""
     lead = _get(db, lead_id, user)
-    return leads_service.add_activity(db, lead, payload.kind, payload.body, actor_label=label(user))
+    lead = leads_service.add_activity(db, lead, payload.kind, payload.body, actor_label=label(user))
+    # New evidence: re-score in the background (AI-1).
+    ai_jobs.auto_score(db, user.organization_id, [lead.id], "activity")
+    return lead
 
 
 @router.delete("/{lead_id}", status_code=status.HTTP_204_NO_CONTENT)

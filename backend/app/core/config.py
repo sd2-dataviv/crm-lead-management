@@ -78,6 +78,24 @@ class Settings(BaseSettings):
     BACKUP_KEEP: int = 14
     BACKUP_UPLOAD_MAX_MB: int = 200
 
+    #: The AI assistant: a self-hosted Ollama server on the local network. No
+    #: lead data goes to an outside service. AI_ENABLED=false switches every AI
+    #: feature off for the whole deployment; admins can also switch it off in
+    #: the app.
+    AI_ENABLED: bool = True
+    LLM_BASE_URL: str = "http://192.168.0.84:11434"
+    LLM_MODEL: str = "gpt-oss:20b"
+    #: One call, including loading the model into memory when it is cold.
+    LLM_TIMEOUT_SECONDS: float = 180
+    #: gpt-oss reasoning effort: low is enough for these tasks and fastest.
+    LLM_REASONING: Literal["low", "medium", "high"] = "low"
+    LLM_CONTEXT_TOKENS: int = 8192
+    #: Default cap on AI jobs per organisation per day (admins can lower it).
+    #: It bounds GPU time: an import of thousands of leads can't monopolise it.
+    AI_DAILY_JOB_LIMIT: int = 1000
+    #: Run the AI job worker inside the API process.
+    AI_WORKER: bool = True
+
     @property
     def database_url(self) -> str:
         if self.DB_HOST.strip():

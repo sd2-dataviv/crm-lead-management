@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, String
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base, IdMixin, TimestampMixin
@@ -16,6 +16,12 @@ class Organization(Base, IdMixin, TimestampMixin):
     slug: Mapped[str] = mapped_column(String(100), nullable=False, unique=True, index=True)
     #: Admin override of PROMOTE_THRESHOLD; NULL means "use the setting".
     promote_threshold: Mapped[float | None] = mapped_column(Float, nullable=True)
+    #: The AI assistant for this organisation (AI_ENABLED must also be true).
+    ai_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    #: Score new leads, and re-score on new activity, without anyone asking.
+    ai_auto_score: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    #: Admin's cap on AI jobs per day; NULL means AI_DAILY_JOB_LIMIT.
+    ai_daily_limit: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class User(Base, IdMixin, TimestampMixin):

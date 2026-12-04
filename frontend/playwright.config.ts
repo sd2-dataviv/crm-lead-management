@@ -53,6 +53,8 @@ export default defineConfig({
         INTAKE_TOKEN: '',
         BACKUP_DIR: join(tmpdir(), 'crm-e2e-no-backups'),
         ORG_NAME: 'E2E Org',
+        // Canned AI answers: the browser tests exercise the screens, not the model.
+        LLM_BASE_URL: 'fake://',
       },
     },
     {

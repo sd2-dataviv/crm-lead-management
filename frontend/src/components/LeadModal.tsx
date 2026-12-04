@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowRightLeft, BadgeCheck, Ban, CalendarClock, Eraser, FileDown, Mail, MessageSquare, Pencil, Phone,
-  Plus, RotateCcw, StickyNote, Trash2, Users, XCircle,
+  ArrowRightLeft, BadgeCheck, Ban, CalendarClock, Eraser, FileDown, Mail, MessageCircle, MessageSquare, Pencil, Phone,
+  Plus, RotateCcw, Sparkles, StickyNote, Trash2, Users, XCircle,
 } from 'lucide-react'
 import { api, type Activity, type Consent, type LeadDetail, type LeadStatus } from '../lib/api'
 import { useApi } from '../lib/useApi'
@@ -12,14 +12,15 @@ import {
   DueChip, ErrorState, InlineNotice, LoadingBlock, Modal, PlatformBadge, ScoreBar,
   Spinner, StatusChip, useToast,
 } from './ui'
+import AiPanel from './AiPanel'
 
 const ACTIVITY_ICON: Record<string, any> = {
-  note: StickyNote, call: Phone, email: Mail, meeting: Users,
-  created: Plus, status: ArrowRightLeft, updated: Pencil, merged: MessageSquare,
+  note: StickyNote, call: Phone, email: Mail, meeting: Users, message: MessageCircle,
+  created: Plus, status: ArrowRightLeft, updated: Pencil, merged: MessageSquare, ai: Sparkles,
 }
 const LOG_KINDS = [
   { key: 'note', label: 'Note' }, { key: 'call', label: 'Call' },
-  { key: 'email', label: 'Email' }, { key: 'meeting', label: 'Meeting' },
+  { key: 'email', label: 'Email' }, { key: 'message', label: 'Message' }, { key: 'meeting', label: 'Meeting' },
 ]
 
 /** The obvious next step from each stage. */
@@ -49,8 +50,8 @@ const CONSENT_OPTIONS: { key: Consent; label: string }[] = [
 ]
 
 export default function LeadModal({
-  leadId, onClose, onChanged,
-}: { leadId: number; onClose: () => void; onChanged: () => void }) {
+  leadId, onClose, onChanged, onOpenLead,
+}: { leadId: number; onClose: () => void; onChanged: () => void; onOpenLead?: (id: number) => void }) {
   const { data: lead, loading, error, refetch, setData } = useApi<LeadDetail>(`/leads/${leadId}`)
   const toast = useToast()
   const { isAdmin } = useAuth()
@@ -63,9 +64,24 @@ export default function LeadModal({
   const [logBody, setLogBody] = useState('')
   const [erasing, setErasing] = useState(false)
 
-  // Seed the form once (callers remount per lead via `key`); later server
-  // responses must not clobber whatever the user is halfway through typing.
-  useEffect(() => { if (lead && !fields) setFields(toFields(lead)) }, [lead, fields])
+  // Seed the form once (callers remount per lead via `key`). When the lead is
+  // reloaded (e.g. the AI re-scored it), take the new value of every field the
+  // person has not touched; never clobber what they are halfway through typing.
+  const shown = useRef<LeadDetail | null>(null)
+  useEffect(() => {
+    if (!lead) return
+    if (!fields) setFields(toFields(lead))
+    else if (shown.current && shown.current !== lead) {
+      const before = toFields(shown.current), after = toFields(lead)
+      setFields((f) => {
+        if (!f) return f
+        const next = { ...f }
+        for (const k of Object.keys(after) as (keyof Fields)[]) if (f[k] === before[k]) (next as any)[k] = after[k]
+        return next
+      })
+    }
+    shown.current = lead
+  }, [lead, fields])
 
   const dirty = !!lead && !!fields && JSON.stringify(fields) !== JSON.stringify(toFields(lead))
 
@@ -102,7 +118,8 @@ export default function LeadModal({
       ...(isAdmin ? { owner_id: owner_id ? Number(owner_id) : null } : {}),
       next_action_due: fields.next_action_due || null,
       value_estimate: fields.value_estimate === '' ? null : Number(fields.value_estimate),
-      score: Number.isFinite(score) ? score : undefined,
+      // Only when changed: a score a person sets stops the AI re-scoring on its own.
+      score: Number.isFinite(score) && lead && fields.score !== toFields(lead).score ? score : undefined,
     }), 'Saved.', true)
   }
 
@@ -262,6 +279,11 @@ export default function LeadModal({
             {lead.score_reason && (
               <InlineNotice tone="info">
                 <span className="font-semibold">Why it scored {Math.round(lead.score)}:</span> {lead.score_reason}
+                {lead.score_source && (
+                  <span className="ml-1 text-xs opacity-70">
+                    ({lead.score_source === 'ai' ? `AI${lead.ai_scored_at ? `, ${relativeTime(lead.ai_scored_at)}` : ''}` : 'set by a person'})
+                  </span>
+                )}
               </InlineNotice>
             )}
             {lead.disqualified_reason && (
@@ -322,6 +344,7 @@ export default function LeadModal({
 
           {/* -------------------------------------------- right: the timeline */}
           <div className="space-y-4">
+            <AiPanel lead={lead} onLeadChanged={() => { refetch(); onChanged() }} onOpenLead={onOpenLead} />
             <div>
               <p className="label">Log an activity</p>
               <div className="segment mb-2">
@@ -414,7 +437,7 @@ function Field({
 
 function TimelineEntry({ activity: a }: { activity: Activity }) {
   const Icon = ACTIVITY_ICON[a.kind] ?? StickyNote
-  const human = ['note', 'call', 'email', 'meeting'].includes(a.kind)
+  const human = ['note', 'call', 'email', 'meeting', 'message'].includes(a.kind)
   return (
     <li className="flex gap-2.5">
       <span className={`mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full ${human ? 'bg-brand-100 text-brand-800' : 'bg-ink-100 text-ink-500'}`}>

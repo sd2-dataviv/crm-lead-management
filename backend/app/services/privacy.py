@@ -30,7 +30,7 @@ EXPORT_FIELDS = (
     "message", "interest", "status", "score", "score_reason", "qualified_by", "qualified_at",
     "disqualified_reason", "lost_reason", "converted_at", "owner_name", "notes", "next_action",
     "next_action_due", "last_contacted_at", "value_estimate", "consent", "consent_note",
-    "consent_at", "external_ref", "created_at", "updated_at",
+    "consent_at", "external_ref", "created_at", "updated_at", "score_source", "ai_scored_at",
 )
 
 
@@ -125,9 +125,19 @@ def _plain(value):
     return value.isoformat() if hasattr(value, "isoformat") else value
 
 
-def export(lead: Lead) -> dict:
-    """Everything held about one lead, in plain JSON."""
+def export(lead: Lead, db: Session | None = None) -> dict:
+    """Everything held about one lead, in plain JSON — including what the AI
+    assistant wrote about them (scores, summaries, drafts)."""
+    ai_outputs = []
+    if db is not None:
+        from app.models.ai import AIJob
+
+        for job in db.query(AIJob).filter(AIJob.lead_id == lead.id, AIJob.status == "done").order_by(AIJob.id):
+            ai_outputs.append({"at": _plain(job.finished_at), "kind": job.kind, "model": job.model,
+                               "prompt_version": job.prompt_version, "output": job.output,
+                               "review": job.review or None})
     return {
+        "ai_outputs": ai_outputs,
         "exported_at": utcnow().isoformat() + "Z",
         "lead": {field: _plain(getattr(lead, field)) for field in EXPORT_FIELDS},
         "timeline": [

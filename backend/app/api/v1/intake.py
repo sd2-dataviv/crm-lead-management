@@ -14,6 +14,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Header, HTTPException
 from sqlalchemy.orm import Session
 
+from app.ai import jobs as ai_jobs
 from app.core.config import settings
 from app.core.ratelimit import RateLimiter
 from app.db.session import get_db
@@ -66,8 +67,11 @@ def intake_leads(payload: IntakeRequest, caller: Caller = Depends(require_intake
     """
     org_id = identity.organization(db).id
     result = leads_service.intake(db, org_id, payload.items, actor_label=caller.label)
+    lead_ids = result.pop("lead_ids")
     audit.record(db, org_id, "intake.batch", actor_label=caller.label, target_type="intake_key",
                  target_id=caller.key.id if caller.key else None,
                  summary=f"Intake: {result['created']} created, {result['merged']} merged of {len(payload.items)}",
                  detail={"items": len(payload.items), **result})
+    # New leads, and leads with a new message, get an in-house score (AI-1).
+    ai_jobs.auto_score(db, org_id, lead_ids, "intake")
     return result
