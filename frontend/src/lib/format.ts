@@ -24,7 +24,7 @@ export const OPEN: LeadStatus[] = ['new', 'qualified', 'contacted']
 
 export const SOURCE_LABELS: Record<string, string> = {
   comment: 'Comment', message: 'Direct message', email: 'Email', web_form: 'Web form',
-  referral: 'Referral', event: 'Event', import: 'Import', manual: 'Added by hand',
+  referral: 'Referral', event: 'Event', import: 'Import', manual: 'Added by hand', discovery: 'Lead Finder',
 }
 
 export const titleCase = (s: string) => s.replace(/[_-]+/g, ' ').replace(/^\w/, (c) => c.toUpperCase())

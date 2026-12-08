@@ -35,7 +35,7 @@ class AIJob(Base, IdMixin):
     lead_id: Mapped[int | None] = mapped_column(
         ForeignKey("leads.id", ondelete="CASCADE", name="fk_ai_jobs_lead_id_leads"), nullable=True
     )
-    #: score | summary | draft | ask | themes
+    #: score | summary | draft | ask | themes | prospect_fit
     kind: Mapped[str] = mapped_column(String(32), nullable=False)
     #: queued | running | done | failed | skipped
     status: Mapped[str] = mapped_column(String(16), default="queued", nullable=False)

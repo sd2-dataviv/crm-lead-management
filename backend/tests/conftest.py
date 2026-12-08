@@ -41,6 +41,7 @@ from app.api import platform_auth  # noqa: E402
 from app.db.session import SessionLocal  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models.ai import AIJob  # noqa: E402
+from app.models.discovery import Prospect, ProspectSearch  # noqa: E402
 from app.models.lead import Lead, LeadActivity, LeadTask  # noqa: E402
 from app.models.org import Organization, User  # noqa: E402
 
@@ -103,6 +104,9 @@ class FakeLLM:
                     "explanation": "Qualified leads."}
         if "themes" in props:
             return {"themes": [], "summary": "Nothing stands out."}
+        if "fit" in props:
+            return {"fit": 64, "reason": "A coaching centre that runs batches.", "industry": "Education",
+                    "manipulation_attempt": False}
         raise AssertionError(f"FakeLLM: no default for {list(props)}")
 
     def status(self) -> dict:
@@ -124,6 +128,8 @@ def _client():
 def client(_client):
     """An admin's client against an empty leads table."""
     with SessionLocal() as db:
+        db.query(Prospect).delete()
+        db.query(ProspectSearch).delete()
         db.query(AIJob).delete()
         db.query(LeadActivity).delete()
         db.query(LeadTask).delete()

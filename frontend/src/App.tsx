@@ -10,6 +10,7 @@ import Leads from './pages/Leads'
 import Pipeline from './pages/Pipeline'
 import Tasks from './pages/Tasks'
 import Reports from './pages/Reports'
+import Finder from './pages/Finder'
 import AIPage from './pages/AI'
 import Settings from './pages/Settings'
 import Audit from './pages/Audit'
@@ -78,6 +79,7 @@ export default function App() {
                 <Route path="pipeline" element={<Pipeline />} />
                 <Route path="tasks" element={<Tasks />} />
                 <Route path="reports" element={<Reports />} />
+                <Route path="finder" element={<Finder />} />
                 <Route path="ai" element={<AdminOnly><AIPage /></AdminOnly>} />
                 <Route path="settings" element={<AdminOnly><Settings /></AdminOnly>} />
                 <Route path="audit" element={<AdminOnly><Audit /></AdminOnly>} />

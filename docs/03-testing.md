@@ -7,7 +7,7 @@ cd backend
 .venv/Scripts/python -m pytest -q      # Windows; .venv/bin/python on macOS/Linux
 ```
 
-155 tests, about ten seconds. They pass on both SQLite and PostgreSQL 16. For Postgres, set
+189 tests, about ten seconds. They pass on both SQLite and PostgreSQL 16. For Postgres, set
 `TEST_DATABASE_URL` to a throwaway database such as `crm_test`.
 
 - The suite builds its database **through the real Alembic migrations**, not `create_all`.
@@ -56,6 +56,7 @@ cd backend
 | Bulk (phase 4) | users refused; assign, re-assign (unchanged counted), stage change needing a reason with nothing moved without one, unknown ids counted, task to each owner, delete needing `confirm`; automatic assignment of a selection and the empty-pool refusal; a bad owner refused before anything changes; "select all" ids honour the filters; every action audited | WP-3 |
 | Reports (phase 4) | trend totals (new, passed review, converted, lost, won value); source rates, won value and days to convert; per-person rows; a user's report limited to their leads and their row; time in stage from backdated history (median, usual, stuck leads); forecast win chance and weighted value; "too little history" says so | WP-4 |
 | ai-marketing-os sync | leads arrive with stage, score, qualifier, creation date, links and next action as a task; the call carries the admin's token and the app key to `…/api/v1/leads`; a re-sync adds nothing; a person already here is linked (blanks filled, stage kept) and recognised next time; erased people skipped; a full page of 500 is fetched again per stage; new leads auto-assigned, and only unscored ones queued for AI scoring; 403, timeout and malformed answers explained and audited; automatic sync only when due, never when set to 0, "not connected" without the address; users refused | WP-5 |
+| Lead Finder (phase 5) | a run finds named businesses with the chosen tags inside the area's box; nameless ones skipped; the website's home and one contact page read (never images), role and business-named emails kept and a founder's or staff member's dropped, phone from `tel:`; a website on the office network refused, robots.txt "no" honoured, an unreachable robots.txt means no, a dead domain is "unreachable"; a business already a lead linked, a blocked one kept without its details; the AI rates fit against the profile with contacts scrubbed and a manipulation attempt flagged, out-of-range answers rejected; best fit first and the fit filter; running again shows nothing twice; accepting makes the accepting user's lead (source, score, notes, OpenStreetMap link) once only, an admin's goes to the pool with assignment on, one that became a lead meanwhile is linked; dismiss, restore; removing a search keeps decisions; unknown place, too large an area, 429, a busy server retried then reported, switched off; custom tags validated and keywords escaped; no AI jobs with AI off; searches admin-only, prospects for everyone; 11 kinds of non-public address refused, including a redirect into the LAN | LF-1 … LF-5 |
 | Delete | lead and timeline removed; 404s for missing ids on every route | FR-14 |
 
 ## Build checks (frontend)
@@ -73,8 +74,9 @@ npx playwright install chromium     # once; or PW_CHANNEL=msedge to use an insta
 npm run e2e
 ```
 
-Fifteen journeys, about 40 seconds, against an API started by the test runner (dev mode, a fresh SQLite file),
-a Vite server, and a stand-in ai-marketing-os (`e2e/fake_marketing_os.py`, two fixed leads):
+Seventeen journeys, about a minute, against an API started by the test runner (dev mode, a fresh SQLite file),
+a Vite server, and stand-ins for the outside services (`e2e/fake_services.py`: ai-marketing-os with two fixed
+leads, and OpenStreetMap with three coaching centres in Hyderabad):
 
 1. An admin adds a lead, qualifies it, logs a call, marks it contacted, then lost with a reason.
 2. A user sees only their own lead, with no Export, Import, Settings, owner picker, Delete or Erase. Opening
@@ -96,6 +98,10 @@ a Vite server, and a stand-in ai-marketing-os (`e2e/fake_marketing_os.py`, two f
 14. An admin syncs from ai-marketing-os in Settings: two leads arrive with their score and next-action task;
     syncing again from the Leads page adds nothing.
 15. A user has no sync button, and the sync endpoint refuses them.
+16. An admin adds a Lead Finder search, runs it, sees three rated prospects with links to OpenStreetMap, accepts
+    one (it appears under Accepted and on the Leads page, its timeline saying where it came from) and dismisses
+    another.
+17. A user sees the Lead Finder but cannot add or run searches.
 
 The browser tests use `LLM_BASE_URL=fake://`, which gives fixed answers without a model server.
 
@@ -255,6 +261,28 @@ Found and fixed during this pass:
 - Changed after a first run: the CRM's AI re-scored leads that ai-marketing-os had already scored (86 → 64).
   Leads that arrive scored now keep their score.
 
+### v2 phase 5 (Lead Finder), 2026-12-08
+
+- **Live check against OpenStreetMap** (a handful of requests, within its usage policy): "Kukatpally,
+  Hyderabad" was found; the business search returned real coaching centres and schools (5 and 39). Of the 39
+  schools, 3 listed a website and none a phone. One real school website was read (robots.txt checked; home and
+  two more pages).
+- **Found and fixed during the live check:** the public Overpass server answered 502 (busy) on a second call.
+  Busy answers and timeouts are now asked again twice, after 5 and 15 seconds, before the run reports it. A
+  website whose domain no longer exists was labelled "not on the public internet"; it is now "did not answer".
+- **In the browser, live** (local Docker stack, real OpenStreetMap, real gpt-oss:20b): "IT companies in
+  Madhapur" found 29 companies (websites read in 42 s), all rated in 70 s; the best (with a website) was
+  accepted, assigned automatically and shown on the Leads page under source *Lead Finder*. Fixed from what it
+  showed: overpass-api.de was down (502 every time), so `OVERPASS_URL` now lists three public servers tried in
+  turn, remembering the one that answered (others sent an HTML error page with status 200, also treated as
+  busy); one company mapped twice appeared twice, so businesses are merged by name; the model rated name-only
+  companies 70–80, so without website text the fit is capped at 60 and the reason must say what it rests on
+  (prompt `fit-v2`); "It" is now "IT".
+- **Screens** (headless Edge, light and dark): searches, prospects with fit and reasons, the new-search window.
+  Fixed: "New search" looked disabled while the page was still loading; an address that is only the city was
+  shown twice.
+- **Postgres:** the backend suite also passes against Postgres 16.
+
 ## Not covered
 
 - No load test. The list is paged and indexed, but has not been measured at scale.
@@ -272,6 +300,10 @@ Found and fixed during this pass:
 - **The ai-marketing-os sync through WorkflowHub.** Tested against a stand-in; the real call (injected
   address, app key, the admin's token) runs only after upload. First check: Settings → Leads from
   ai-marketing-os → Sync now.
+- **The Lead Finder from WorkflowHub.** It needs outbound internet access from the app's containers, which was
+  not checked. First check after upload: run a small search (one kind of business, one district).
+- **OpenStreetMap coverage.** Many Indian businesses have no website, email or phone there; how many prospects
+  are worth contacting depends heavily on the area and kind of business.
 - **Duplicate dismissals are not stored.** A pair an admin decides is not a duplicate keeps being shown.
 - **Themes include one-off items.** Every lost or won reason is counted, even ones that occur only once.
 - **Model quality beyond the 20 evaluation cases** has not been measured. Calibration on real outcomes is the

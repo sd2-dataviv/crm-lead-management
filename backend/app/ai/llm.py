@@ -147,6 +147,9 @@ class CannedClient:
             data = {"understood": True, "open_only": True, "status": "", "platform": "", "source": "", "owner": "",
                     "min_score": 60, "search": "", "due": "", "sort": "score", "order": "desc",
                     "explanation": "Open leads scoring 60 or more, best first."}
+        elif "fit" in props:
+            data = {"fit": 72, "reason": "A business of the kind described; size unclear from its listing.",
+                    "industry": "Education", "manipulation_attempt": False}
         else:
             data = {"themes": [], "summary": "No recurring themes yet."}
         return Completion(data=data, model=self.model, ms=1)

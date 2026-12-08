@@ -507,3 +507,69 @@ export interface Calibration {
   suggestion: { threshold: number; j: number; keeps_passed: number; lets_in_failed: number } | null
   needed_each_side: number
 }
+
+/* ----------------------------------------------------------- lead finder */
+export interface FinderOptions {
+  enabled: boolean
+  fetch_websites: boolean
+  max_results: number
+  attribution: string
+  categories: { key: string; label: string }[]
+}
+export interface RunCounts {
+  area?: string; found?: number; new?: number; known?: number; in_crm?: number; blocked?: number
+  websites_total?: number; websites_done?: number; fit_queued?: number
+}
+export interface ProspectSearch {
+  id: number
+  name: string
+  category: string
+  category_label: string
+  tags: string[]
+  area: string
+  keywords: string
+  fit_profile: string
+  max_results: number
+  created_by_label: string
+  created_at: string
+  run_status: 'idle' | 'running' | 'done' | 'failed'
+  run_started_at: string | null
+  run_finished_at: string | null
+  run_by_label: string
+  run_error: string
+  run_counts: RunCounts
+  waiting: number
+}
+export type ProspectStatus = 'new' | 'accepted' | 'dismissed' | 'in_crm' | 'blocked'
+export interface Prospect {
+  id: number
+  search_id: number | null
+  source_url: string
+  name: string
+  category: string
+  address: string
+  city: string
+  website: string
+  email: string
+  phone: string
+  website_status: '' | 'ok' | 'none' | 'robots' | 'unreachable' | 'refused'
+  about: string
+  fit_score: number | null
+  fit_reason: string
+  industry: string
+  status: ProspectStatus
+  lead_id: number | null
+  decided_by_label: string
+  decided_at: string | null
+  dismiss_reason: string
+  created_at: string
+}
+export interface ProspectPage {
+  items: Prospect[]; total: number; limit: number; offset: number
+  counts: Record<ProspectStatus, number>
+  rating_pending: number
+}
+export interface AcceptResult {
+  accepted: number; already_in_crm: number; blocked: number; skipped: number; lead_ids: number[]; auto_assigned?: number
+}
+

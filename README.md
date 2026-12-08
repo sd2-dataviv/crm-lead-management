@@ -126,6 +126,12 @@ See [.env.example](.env.example).
 | `LLM_TIMEOUT_SECONDS`, `LLM_REASONING`, `LLM_CONTEXT_TOKENS` | 180, `low`, 8192 | Per call, including loading the model when it is cold; gpt-oss reasoning effort; context window. |
 | `AI_DAILY_JOB_LIMIT` | 1000 | AI jobs per organisation per day. Admins can lower it. |
 | `AI_WORKER` | `true` | Run the AI job worker inside the API process. |
+| `MARKETING_OS_SYNC_MINUTES` | 15 | Sync from ai-marketing-os when an admin opens the app, at most this often; `0` = only by hand. |
+| `DISCOVERY_ENABLED` | `true` | The Lead Finder. Needs outbound internet access from the server. |
+| `DISCOVERY_CONTACT` | *(blank)* | An address or URL where OpenStreetMap's operators can reach you; added to the User-Agent, as their usage policy asks. |
+| `DISCOVERY_FETCH_WEBSITES` | `true` | Read each found company's website (robots.txt honoured). `false`: OpenStreetMap's details only. |
+| `NOMINATIM_URL`, `OVERPASS_URL` | the public OpenStreetMap servers | Place search, and one or more business-search (Overpass) servers, comma-separated, tried in turn when one is busy. |
+| `DISCOVERY_MAX_RESULTS`, `DISCOVERY_DELAY_SECONDS`, `DISCOVERY_TIMEOUT_SECONDS` | 300, 1, 15 | Most businesses per run; pause between requests to one service or website; per-request timeout. |
 | `VITE_CURRENCY` (frontend build) | ₹ | |
 
 ## AI assistant
@@ -187,6 +193,38 @@ and longer when the server has to load the model first.
   return, not ROI. How long leads stay in each stage, and who is stuck longer than usual. A forecast that
   weights the open pipeline by each stage's win chance. Per-person figures, including speed to first contact.
   A user's report covers their own leads.
+
+## Lead Finder
+
+Finds **companies** that could buy from you, for a person to accept or dismiss. Nothing becomes a lead on its own.
+
+1. An admin adds a **search** (Lead Finder → New search): a kind of business (coaching centres, IT companies,
+   clinics, hotels … or custom OpenStreetMap tags), a place ("Kukatpally, Hyderabad"), optional words the name
+   must contain, and **who is a good customer** in plain words.
+2. **Run** asks OpenStreetMap for named businesses of that kind in that place, then reads each one's own website
+   for what it does and its business contacts. The local AI rates each one's fit (0–100) against the
+   description, with a reason.
+3. Everyone can review the **prospects**: best fit first, filter by fit, search, or "has email or phone".
+   **Accept** makes a lead (source *Lead Finder*) owned by whoever accepted it; when an admin accepts with
+   automatic assignment on, the pool gets it. **Dismiss** hides it for good (it can be restored).
+
+Rules it keeps:
+
+- **Sources:** OpenStreetMap and the companies' own websites only. No LinkedIn, Instagram or Google results,
+  no paid data.
+- **Polite:** at most one request a second to OpenStreetMap, an identifying User-Agent (set
+  `DISCOVERY_CONTACT`), robots.txt honoured, at most three pages per website.
+- **Business contacts only:** role addresses (info@, sales@, admissions@ …) or ones named after the business;
+  addresses that look like a person's are dropped. Phone numbers only from the site's own `tel:` links or
+  OpenStreetMap.
+- **Safe on the office network:** a website address that points at a private address (e.g. the LAN) is never
+  fetched, including through redirects.
+- **No repeats:** a business is never shown twice, whether accepted, dismissed or already a lead. Ones already
+  in the CRM (same email, phone or name) are linked; ones on the block list are skipped and their details dropped.
+
+Expect gaps: in India many businesses on OpenStreetMap have no website, email or phone. Smaller areas and
+specific kinds of business give better results. Data © OpenStreetMap contributors (ODbL); each prospect links
+to its source.
 
 ## Running it in production
 

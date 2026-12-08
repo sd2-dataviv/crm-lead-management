@@ -303,3 +303,44 @@ test('a user has no ai-marketing-os sync', async ({ page, request }) => {
   const res = await request.post(`${API}/marketing-os/sync`, { headers: { 'X-Dev-User': USER } })
   expect(res.status()).toBe(403)
 })
+
+test('an admin finds companies with the Lead Finder and accepts one as a lead', async ({ page }) => {
+  await actAs(page, ADMIN)
+  await page.goto('/finder')
+  await page.getByRole('button', { name: 'New search' }).first().click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Name', { exact: true }).fill('Coaching in Hyderabad')
+  await dialog.getByLabel('Kind of business').selectOption({ label: 'Coaching & training centres' })
+  await dialog.getByLabel('Where').fill('Hyderabad')
+  await dialog.getByLabel('Who is a good customer?').fill('Coaching centres for JEE and NEET with 100+ students.')
+  await dialog.getByRole('button', { name: 'Add search' }).click()
+
+  const card = page.getByTestId('finder-search').filter({ hasText: 'Coaching in Hyderabad' })
+  await card.getByRole('button', { name: 'Run' }).click()
+  await expect(card.getByText(/3 found, 3 new/)).toBeVisible({ timeout: 15_000 })
+  // Rated by the (canned) AI, with its reason, and linked to OpenStreetMap.
+  const row = page.getByRole('row').filter({ hasText: 'Nova JEE Academy' })
+  await expect(row.getByText(/A business of the kind described/)).toBeVisible({ timeout: 15_000 })
+  await expect(row.getByRole('link', { name: 'OpenStreetMap' })).toHaveAttribute('href', 'https://www.openstreetmap.org/node/7001')
+
+  await row.getByRole('button', { name: 'Accept' }).click()
+  await expect(page.getByText('1 added to Leads.')).toBeVisible()
+  await page.getByRole('button', { name: 'Dismiss Sunrise Tutorials' }).click()
+  await expect(page.getByText(/1 dismissed/)).toBeVisible()
+  await expect(page.getByRole('row').filter({ hasText: 'Sunrise Tutorials' })).toHaveCount(0)
+  await page.getByRole('button', { name: /^Accepted/ }).click()
+  await page.getByRole('row').filter({ hasText: 'Nova JEE Academy' }).getByRole('button', { name: 'Open lead' }).click()
+  await expect(page.getByRole('dialog').getByText(/Found by the Lead Finder/).first()).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await page.goto('/leads?search=Nova JEE')
+  await expect(page.getByText('Nova JEE Academy').first()).toBeVisible()
+})
+
+test('a user reviews prospects but cannot set up searches', async ({ page }) => {
+  await actAs(page, USER)
+  await page.goto('/finder')
+  await expect(page.getByRole('heading', { name: 'Lead Finder' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'New search' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /Run/ })).toHaveCount(0)
+})

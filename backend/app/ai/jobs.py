@@ -42,7 +42,8 @@ from app.models.org import Organization, User
 logger = logging.getLogger("crm.ai")
 
 #: Higher runs first.
-PRIORITY = {"ask": 30, "draft": 20, "summary": 20, "score_requested": 20, "themes": 10, "score": 0}
+PRIORITY = {"ask": 30, "draft": 20, "summary": 20, "score_requested": 20, "themes": 10, "score": 0,
+            "prospect_fit": -10}
 MAX_ATTEMPTS_REQUESTED = 2
 MAX_ATTEMPTS_BAD_OUTPUT = 2
 MAX_ATTEMPTS_INTERRUPTED = 3

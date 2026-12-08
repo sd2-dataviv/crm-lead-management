@@ -150,7 +150,7 @@ customer without a person.
 | AI-5 | Call transcription and summary, logged to the timeline. | Deferred |
 | AI-6 | Plain-English questions over the pipeline, translated into the existing list filters (not raw SQL). | **Done (phase 3)** |
 | AI-7 | Fuzzy duplicate detection (name variants, phone formats). | **Done (phase 3)** |
-| AI-8 | Enrichment: company, role and size from the email domain or profile. | Deferred |
+| AI-8 | Enrichment: company, role and size from the email domain or profile. | Partly, for companies the Lead Finder finds (phase 5): what the company does and its industry from its own website. Enriching existing leads is still deferred. |
 | AI-9 | Win/loss themes from the required lost / disqualified reasons. | **Done (phase 3)** |
 | AI-10 | Agent access: expose selected endpoints to AI agents (WorkflowHub `api:` section / MCP). | **Done (phase 1)** |
 | AI-11 | Guardrails for all of the above: record model and prompt per output, prompt-injection defence (lead messages are untrusted text), PII redaction before any provider call, per-organisation cost limits, an evaluation set, human approval before anything is sent. | **Done (phase 3)** |
@@ -202,4 +202,24 @@ customer without a person.
 | Assignment rule | **Least-loaded**: the fewest open (new, qualified, contacted) leads; ties go to whoever has waited longest for one. Off until an admin switches it on and picks the pool. Applies to intake and CSV rows without an owner; leads added by hand are not reassigned. |
 | Bulk actions | **Admins only**, up to 1,000 leads at a time, all or nothing. Each lead's timeline records the change and who made it; the batch is one audit event. Deleting needs the count typed to confirm. |
 | Reports | Admins see the organisation; a user sees the leads they can see. Win chances and "usual" stage times use the whole organisation's history (they are rates, not records), and say when there are too few examples (under 5). Win rate = converted ÷ (converted + lost). No marketing spend is recorded, so sources show return, not ROI. |
+
+## v2 phase 5 — Lead Finder
+
+| ID | Requirement | Status |
+|---|---|---|
+| LF-1 | **Saved searches** (admins): a kind of business (preset or OpenStreetMap tags), a place, optional name words, a plain-words description of a good customer, a result cap. Run, edit, remove. | **Done** |
+| LF-2 | **Discovery** from OpenStreetMap: named businesses of that kind in the place, each linked to its source; never the same business twice. | **Done** |
+| LF-3 | **Website reading**: what the business does, plus business contacts, from its own website; robots.txt honoured; never an address on a private network. | **Done** |
+| LF-4 | **AI fit rating** (local model): 0–100 against the search's description, with a reason and the industry; website text treated as untrusted. | **Done** |
+| LF-5 | **Review**: everyone sees prospects, best fit first, with filters. Accept (becomes a lead) or dismiss (hidden; can be restored), one at a time or in bulk. Already-a-lead and blocked businesses are recognised. | **Done** |
+
+**Phase 5 decisions (agreed 2026-12-08)**
+
+| Topic | Decision |
+|---|---|
+| What it looks for | **Companies (B2B)** with public business contacts, not named individuals. |
+| Sources | **Free only:** OpenStreetMap (Nominatim to find the place, Overpass to find businesses) and each company's own website. No scraping of LinkedIn, Instagram or search-engine results; no paid data. |
+| Reaching the CRM | **A prospects queue.** A person accepts (it becomes a lead) or dismisses. Nothing becomes a lead on its own. |
+| Who does what | Admins set up and run searches (they reach outside services). Everyone reviews prospects; an accepted prospect becomes the accepting person's lead, or goes to the pool when an admin accepts with automatic assignment on. |
+| Personal data | Only business contacts are kept: role addresses or ones named after the business; addresses that look like a person's are dropped. A business on the block list is skipped and its contact details are not stored. |
 

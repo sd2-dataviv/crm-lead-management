@@ -107,6 +107,31 @@ class Settings(BaseSettings):
     #: Run the AI job worker inside the API process.
     AI_WORKER: bool = True
 
+    # ---- Lead Finder (phase 5): companies from OpenStreetMap and their own websites.
+    #: Off: the Lead Finder page says so and nothing goes out to the internet.
+    DISCOVERY_ENABLED: bool = True
+    NOMINATIM_URL: str = "https://nominatim.openstreetmap.org"
+    #: One or more Overpass servers, comma-separated, tried in turn when one is busy.
+    OVERPASS_URL: str = ("https://overpass-api.de/api/interpreter,"
+                         "https://maps.mail.ru/osm/tools/overpass/api/interpreter,"
+                         "https://overpass.kumi.systems/api/interpreter")
+    #: OpenStreetMap's services ask every client to identify itself. Set
+    #: DISCOVERY_CONTACT to an address or URL where the operator can be reached.
+    DISCOVERY_USER_AGENT: str = "crm-lead-management-leadfinder/2.0"
+    DISCOVERY_CONTACT: str = ""
+    #: Read each company's website for business contacts and what it does.
+    DISCOVERY_FETCH_WEBSITES: bool = True
+    #: Seconds between requests to the same service or website.
+    DISCOVERY_DELAY_SECONDS: float = 1.0
+    DISCOVERY_TIMEOUT_SECONDS: float = 15
+    #: The most businesses one search may bring back.
+    DISCOVERY_MAX_RESULTS: int = 300
+
+    @property
+    def discovery_user_agent(self) -> str:
+        contact = self.DISCOVERY_CONTACT.strip()
+        return f"{self.DISCOVERY_USER_AGENT} (+{contact})" if contact else self.DISCOVERY_USER_AGENT
+
     @property
     def database_url(self) -> str:
         if self.DB_HOST.strip():

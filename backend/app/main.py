@@ -25,6 +25,7 @@ from app.api.v1 import api_router  # noqa: E402
 from app.db import migrate  # noqa: E402
 from app.db.session import SessionLocal  # noqa: E402
 from app.services import audit, backups, health, identity  # noqa: E402
+from app.services.finder import runs as finder_runs
 
 logger = logging.getLogger("crm")
 http_log = logging.getLogger("crm.http")
@@ -109,6 +110,9 @@ async def lifespan(app: FastAPI):
         logger.info("AI assistant: model %s at %s", settings.LLM_MODEL, settings.LLM_BASE_URL)
     else:
         logger.info("AI assistant: switched off (AI_ENABLED=false)")
+    with SessionLocal() as db:
+        if (cut := finder_runs.recover(db)):
+            logger.warning("Lead Finder: %d search run(s) were cut off by the restart", cut)
     worker = Maintenance()
     worker.start()
     ai_worker = None

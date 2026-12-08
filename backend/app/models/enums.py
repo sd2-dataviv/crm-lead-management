@@ -44,6 +44,8 @@ class LeadSource(StrEnum):
     EVENT = "event"
     IMPORT = "import"
     MANUAL = "manual"
+    #: A company found by the Lead Finder and accepted by a person.
+    DISCOVERY = "discovery"
 
 
 class ActivityKind(StrEnum):

@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const API_PORT = 8199
-const MARKETING_OS_PORT = 8198
+const FAKES_PORT = 8198
 const WEB_PORT = 5199
 const python = process.env.E2E_PYTHON
   ?? join('..', 'backend', '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
@@ -56,16 +56,23 @@ export default defineConfig({
         ORG_NAME: 'E2E Org',
         // Canned AI answers: the browser tests exercise the screens, not the model.
         LLM_BASE_URL: 'fake://',
-        // A stand-in ai-marketing-os (e2e/fake_marketing_os.py). Manual sync
+        // A stand-in ai-marketing-os (e2e/fake_services.py). Manual sync
         // only, so leads never appear under the other tests unasked.
-        MARKETING_OS_API_URL: `http://127.0.0.1:${MARKETING_OS_PORT}`,
+        MARKETING_OS_API_URL: `http://127.0.0.1:${FAKES_PORT}`,
         WFH_APP_KEY: 'e2e-app-key',
         MARKETING_OS_SYNC_MINUTES: '0',
+        // OpenStreetMap stand-ins in the same fake server. Websites are not read
+        // in the browser tests (the stand-in is not on the public internet, so
+        // it would rightly be refused); the backend tests cover website reading.
+        NOMINATIM_URL: `http://127.0.0.1:${FAKES_PORT}/nominatim`,
+        OVERPASS_URL: `http://127.0.0.1:${FAKES_PORT}/overpass`,
+        DISCOVERY_FETCH_WEBSITES: 'false',
+        DISCOVERY_DELAY_SECONDS: '0',
       },
     },
     {
-      command: `"${python}" -I e2e/fake_marketing_os.py ${MARKETING_OS_PORT}`,
-      url: `http://127.0.0.1:${MARKETING_OS_PORT}/health`,
+      command: `"${python}" -I e2e/fake_services.py ${FAKES_PORT}`,
+      url: `http://127.0.0.1:${FAKES_PORT}/health`,
       timeout: 30_000,
       reuseExistingServer: false,
     },

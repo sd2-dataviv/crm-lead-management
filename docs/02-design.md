@@ -61,6 +61,9 @@ backend/app/
   services/csv_io.py          CSV parse (header aliases, encodings) and export (formula neutralising)
   services/marketing_os_import.py   ai-marketing-os lead records → CRM leads (file copy and live sync)
   services/marketing_os_sync.py     fetches the admin's leads from ai-marketing-os over WorkflowHub
+  services/finder/osm.py            Lead Finder: places and businesses from OpenStreetMap
+  services/finder/website.py        Lead Finder: reads a company's own website (public addresses only, robots.txt)
+  services/finder/runs.py           Lead Finder: a search run, accept / dismiss / restore
   models/lead.py         Lead, LeadActivity, LeadTask
   schemas/lead.py        request/response validation
   cli.py                 migrate · seed-demo · import-marketing-os
@@ -282,12 +285,56 @@ at head and refuses to start otherwise; `python -m app.cli migrate` then runs as
   or a 14-day default, and says so. Leads from v1 or ai-marketing-os count from the first stage change their
   timeline has.
 
+## Lead Finder (v2 phase 5)
+
+```
+ admin ── Run ──▶ API ──▶ background thread (one run at a time)
+                            │ 1. Nominatim: place → bounding box (cached)
+                            │ 2. Overpass: named businesses with the chosen tags in the box
+                            │ 3. new ones → prospects (already a lead → in_crm; block list → blocked)
+                            │ 4. each website: robots.txt, home + ≤2 contact/about pages
+                            │ 5. AI queue: one prospect_fit job each (lowest priority)
+                            ▼
+ everyone ── Accept ──▶ a lead (source "discovery", owner = who accepted, or the pool)
+          └─ Dismiss ──▶ hidden; never shown again unless restored
+```
+
+- **Tables:** `prospect_searches` (what to look for, plus the last run's status and progress counts, which the
+  page polls) and `prospects` (one business; unique per organisation on `source_ref`, e.g. `osm:node:123`).
+  Removing a search removes its waiting prospects; accepted and dismissed ones stay so they are not shown again.
+- **OpenStreetMap etiquette:** one place lookup and one business query per run, at most one request a second per
+  process, an identifying User-Agent (`DISCOVERY_CONTACT` added when set), place lookups cached. Areas larger
+  than about 1° a side are refused. `OVERPASS_URL` lists several Overpass servers: a busy,
+  rate-limited, unreachable or garbled answer (overloaded servers send an HTML page with status 200) moves on to
+  the next; the round is repeated after 5 s and 15 s, then the run fails with a plain message. The server that
+  answered last is tried first next time. A business mapped twice (a point and a building) is merged by name,
+  keeping the entry with more details; a name already among the organisation's prospects counts as seen.
+- **Website reading** (`finder/website.py`): only `http`/`https` on ports 80/443. Every host, and every
+  redirect hop, is resolved and refused unless all its addresses are public (no LAN, loopback, link-local or
+  cloud-metadata addresses), because the server sits on the office network. robots.txt is honoured; an
+  unreachable one (5xx, timeout) means no, as RFC 9309 says. At most 1.5 MB per page, HTML only, a pause
+  between pages. A dead domain is "unreachable", not "refused".
+- **Business contacts only:** an email address is kept when its local part is a role (`info`, `sales`,
+  `admissions` …) or contains the business's name; others look like a person's and are dropped. Phones come
+  from OpenStreetMap or the site's `tel:` links.
+- **AI fit** (`prospect_fit`, prompt `fit-v2`): the admin's description of a good customer goes in the system
+  prompt; everything about the business (OpenStreetMap, website text) is untrusted data inside `<data>`, with
+  emails and phones scrubbed. Without website text the fit is capped at 60 (the model
+  rates name-only businesses too high), and the reason must say what it rests on. Priority −10, below automatic lead scoring, so people waiting on screen and lead
+  scores always come first. Daily AI limit applies.
+- **Accepting** re-checks the block list and the CRM (another lead may have arrived meanwhile), then creates the
+  lead through the normal service, with the fit as its score ("Company fit 72: …"), the website, address and
+  OpenStreetMap link in its notes, and `external_ref` = the source key.
+- **A restart mid-run** marks the run as cut off at startup; what it found is kept, and running again continues
+  where it left off (businesses already seen are skipped).
+
 ## Key decisions
 
 | Decision | Reasoning |
 |---|---|
 | **Push intake instead of pulling from an inbox** | The original read `engagement_items` in the same database. A standalone CRM must not reach into another app's DB at runtime, so the marketing app (or anything else) posts its triaged items. The promotion threshold and merge rule are unchanged. |
 | **Pull from ai-marketing-os over WorkflowHub's app API** (after phase 4) | ai-marketing-os exposes `list_leads` but cannot be changed to push. The CRM declares `uses: marketing-os` and calls it as the signed-in admin (`X-Auth-Token` + `X-Wfh-App-Key`), so it sees exactly what that admin may see in ai-marketing-os. No timer: a call needs a person's token, so a sync runs on **Sync now** or when an admin opens the app and the last one is older than `MARKETING_OS_SYNC_MINUTES`. The last sync is read from the audit log (failures count, so an outage is not retried on every page load). One sync at a time per process. ai-marketing-os returns at most 500 leads per call; a full page is fetched again stage by stage. |
+| **Lead Finder: free sources and a person in the loop** (phase 5) | OpenStreetMap and companies' own websites only: no scraping of social networks or search engines (terms of service, blocking, India's DPDP Act). Companies, not people: only role or business-named email addresses are kept. Everything waits as a prospect until a person accepts it, as with "the AI scores, a human qualifies". |
 | **Upstream state wins on arrival, the CRM's after** | A new lead keeps its ai-marketing-os stage, score and next action. A person already in the CRM is linked (timeline entry carrying the key; blanks filled), never overwritten. The key `marketing-os:lead:<id>` sits on the lead or that timeline entry, so a re-sync and the one-off file copy never create anyone twice. Leads that arrive scored are not re-scored by the CRM's AI. |
 | **Stage changes go through one endpoint** (`POST /leads/{id}/status`), not `PATCH` | Keeps "who qualified this" and the required reason impossible to bypass. |
 | **Reason required for `disqualified` and `lost`**, enforced server-side | The original only enforced it in the UI. A bare "lost" teaches nobody anything. |
@@ -362,6 +409,13 @@ at head and refuses to start otherwise; `python -m app.cli migrate` then runs as
 | `GET /api/v1/ai/calibration` | **Admin.** Score bands, AUC, monthly trend, threshold suggestion. |
 | `POST` / `GET /api/v1/ai/themes` | **Admin.** Run / read win-loss themes. |
 | `GET /api/v1/ai/duplicates` | **Admin.** Likely duplicate pairs across all leads. |
+| `GET /api/v1/finder/options` | Lead Finder on/off, kinds of business, limits, attribution. |
+| `GET /api/v1/finder/searches` | Saved searches with their last run (status, progress counts, error) and how many prospects wait. |
+| `POST` / `PATCH` / `DELETE /api/v1/finder/searches[/{id}]` | **Admin.** `{name, category, tags, area, keywords, fit_profile, max_results}`; removing drops its waiting prospects. |
+| `POST /api/v1/finder/searches/{id}/run` | **Admin.** Start a run in the background (202); 409 if one is running or the finder is off. |
+| `GET /api/v1/finder/prospects?status=&search_id=&q=&min_fit=&contact=&sort=fit\|name\|found` | Paged prospects with counts per status and how many still wait for the AI's rating. |
+| `POST /api/v1/finder/prospects/accept`, `…/dismiss`, `…/restore` | `{ids}` (dismiss also `reason`). Accept returns `{accepted, already_in_crm, blocked, skipped, lead_ids}`. |
+| `POST /api/v1/finder/prospects/rate` | **Admin.** `{ids}`: ask the AI to rate these again (e.g. after changing the description). |
 | `GET /health/ready` | Readiness: database, schema, sign-in service, backups, AI server; 503 only when the app cannot serve. |
 | `GET /api/auth/platform-config` | `{sso_enabled, auth_mode}` — read by the platform's gateway. |
 | `POST /api/auth/platform-session` | Exchanges a platform token for the session details (user, role, organisation). |

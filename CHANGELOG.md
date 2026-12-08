@@ -2,6 +2,22 @@
 
 ## 2.0.0 — unreleased (WorkflowHub release)
 
+### Phase 5: Lead Finder
+
+- A new **Lead Finder** page finds companies that could buy from you. Admins save searches (a kind of business,
+  a place, who is a good customer) and run them; OpenStreetMap supplies the businesses, their own websites what
+  they do and their business contacts, and the local AI rates each one's fit with a reason.
+- Everyone reviews the prospects, best fit first, and accepts (it becomes their lead, source *Lead Finder*) or
+  dismisses them, one at a time or in bulk. Nothing becomes a lead on its own, and nothing is shown twice.
+- Only business contacts are kept (info@, sales@ …, or addresses named after the business). Websites are read
+  only where robots.txt allows, and never at an address on a private network. Businesses already in the CRM
+  are linked; ones on the block list are skipped.
+- A business mapped twice on OpenStreetMap shows once. Without website text the AI's fit is capped at 60, so
+  companies known only by name never outrank ones whose website was read. Several public OpenStreetMap search
+  servers are tried in turn when one is busy.
+- Migration `0006` adds the `prospect_searches` and `prospects` tables. New settings: `DISCOVERY_ENABLED`,
+  `DISCOVERY_CONTACT`, `DISCOVERY_FETCH_WEBSITES`, `NOMINATIM_URL`, `OVERPASS_URL` and limits.
+
 ### Leads from ai-marketing-os, live
 
 - The CRM pulls new leads from ai-marketing-os over WorkflowHub (`uses: marketing-os` in `node.yaml`), as the
