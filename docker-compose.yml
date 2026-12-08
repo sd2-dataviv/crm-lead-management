@@ -3,7 +3,7 @@
 # Written to WorkflowHub's application rules: the user-facing service is `web`,
 # every part is built (no folder mounts), ports are container ports only, the
 # database publishes nothing, data lives in a named volume, and secrets come
-# from `.env` via env_file. Services reach each other by name (api, db).
+# from `.env` via env_file. Services reach each other by name (api, db, searxng).
 #
 # Locally, docker-compose.override.yml (read automatically, never uploaded)
 # adds fixed host ports:
@@ -39,6 +39,8 @@ services:
       # reach the API however the platform supplies them. Empty outside it.
       MARKETING_OS_API_URL: ${MARKETING_OS_API_URL:-}
       WFH_APP_KEY: ${WFH_APP_KEY:-}
+      # The Lead Finder's web search (the `searxng` service below). Blank = off.
+      SEARXNG_URL: ${SEARXNG_URL-http://searxng:8080}
     volumes:
       # Shared with `backup`: the API lists, serves and uploads dumps and asks
       # for backups/restores here (the app owner has no shell on WorkflowHub).
@@ -59,6 +61,14 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    restart: unless-stopped
+
+  # Self-hosted web search for the Lead Finder: it finds the websites of
+  # companies that OpenStreetMap lists without one. Only the API talks to it
+  # (no ports); it asks DuckDuckGo and Yahoo (searxng/settings.yml). It gets
+  # no secrets from .env: its own session key is generated at start.
+  searxng:
+    build: ./searxng
     restart: unless-stopped
 
   db:

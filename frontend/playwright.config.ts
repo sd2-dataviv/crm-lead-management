@@ -66,6 +66,7 @@ export default defineConfig({
         // it would rightly be refused); the backend tests cover website reading.
         NOMINATIM_URL: `http://127.0.0.1:${FAKES_PORT}/nominatim`,
         OVERPASS_URL: `http://127.0.0.1:${FAKES_PORT}/overpass`,
+        SEARXNG_URL: `http://127.0.0.1:${FAKES_PORT}/searxng`,
         DISCOVERY_FETCH_WEBSITES: 'false',
         DISCOVERY_DELAY_SECONDS: '0',
       },

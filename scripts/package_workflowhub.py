@@ -3,8 +3,8 @@
     python scripts/package_workflowhub.py            # build the zip
     python scripts/package_workflowhub.py --check    # validate the manifests only (CI)
 
-The zip holds node.yaml and docker-compose.yml at its root, the backend and
-frontend sources, and a .env made from deploy/workflowhub.env. It leaves out
+The zip holds node.yaml and docker-compose.yml at its root, the backend,
+frontend, backup and searxng sources, and a .env made from deploy/workflowhub.env. It leaves out
 everything the platform would choke on or must not see: node_modules, .git,
 dist, virtualenvs, local databases, tests, the local compose override and the
 local .env.
@@ -27,7 +27,7 @@ ENV_FILE = ROOT / "deploy" / "workflowhub.env"
 ENV_TEMPLATE = ROOT / "deploy" / "workflowhub.env.example"
 OUT = ROOT / "dist" / "crm-lead-management-workflowhub.zip"
 
-INCLUDE = ["node.yaml", "docker-compose.yml", "backend", "frontend", "backup"]
+INCLUDE = ["node.yaml", "docker-compose.yml", "backend", "frontend", "backup", "searxng"]
 SKIP_DIRS = {
     ".venv", "venv", "node_modules", "dist", "__pycache__", ".pytest_cache", ".git",
     "tests", "scripts", ".vite", "coverage", "test-results", "playwright-report", "e2e",

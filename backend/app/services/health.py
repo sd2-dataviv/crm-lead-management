@@ -107,12 +107,33 @@ def _ai() -> dict:
     return llm.cached_status()
 
 
+_web_search_status = {"at": 0.0, "value": None}
+
+
+def _web_search() -> dict:
+    """The Lead Finder's SearXNG, if configured. Never more than once a minute."""
+    if not (settings.DISCOVERY_ENABLED and settings.DISCOVERY_WEB_SEARCH and settings.SEARXNG_URL.strip()):
+        return {"ok": True, "skipped": "web search is off"}
+    if _web_search_status["value"] is not None and time.monotonic() - _web_search_status["at"] < 60:
+        return _web_search_status["value"]
+    started = time.perf_counter()
+    try:
+        ok = httpx.get(settings.SEARXNG_URL.rstrip("/") + "/healthz", timeout=3).status_code == 200
+        value = {"ok": ok, "ms": round((time.perf_counter() - started) * 1000, 1)} if ok else \
+            {"ok": False, "error": "SearXNG is not healthy"}
+    except httpx.HTTPError:
+        value = {"ok": False, "error": "SearXNG could not be reached"}
+    _web_search_status.update(at=time.monotonic(), value=value)
+    return value
+
+
 def readiness() -> dict:
     checks = {"database": _database()}
     checks["schema"] = _schema() if checks["database"]["ok"] else {"ok": False, "error": "database down"}
     checks["auth_service"] = _auth_service()
     checks["backups"] = _backups()
     checks["ai"] = _ai()
+    checks["web_search"] = _web_search()
     if not (checks["database"]["ok"] and checks["schema"]["ok"]):
         overall = "down"
     elif not all(c["ok"] for c in checks.values()):

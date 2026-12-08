@@ -512,12 +512,14 @@ export interface Calibration {
 export interface FinderOptions {
   enabled: boolean
   fetch_websites: boolean
+  web_search: boolean
   max_results: number
   attribution: string
   categories: { key: string; label: string }[]
 }
 export interface RunCounts {
   area?: string; found?: number; new?: number; known?: number; in_crm?: number; blocked?: number
+  lookups_total?: number; lookups_done?: number; websites_found?: number; web_search_error?: string
   websites_total?: number; websites_done?: number; fit_queued?: number
 }
 export interface ProspectSearch {
@@ -553,6 +555,9 @@ export interface Prospect {
   email: string
   phone: string
   website_status: '' | 'ok' | 'none' | 'robots' | 'unreachable' | 'refused'
+  /** Where the website came from; '' when there is none. */
+  website_source: '' | 'openstreetmap' | 'web search'
+  web_searched: boolean
   about: string
   fit_score: number | null
   fit_reason: string

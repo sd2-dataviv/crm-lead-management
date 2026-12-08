@@ -211,6 +211,7 @@ customer without a person.
 | LF-2 | **Discovery** from OpenStreetMap: named businesses of that kind in the place, each linked to its source; never the same business twice. | **Done** |
 | LF-3 | **Website reading**: what the business does, plus business contacts, from its own website; robots.txt honoured; never an address on a private network. | **Done** |
 | LF-4 | **AI fit rating** (local model): 0–100 against the search's description, with a reason and the industry; website text treated as untrusted. | **Done** |
+| LF-6 | **Web search for missing websites**: a company OpenStreetMap lists without a website gets one web search (self-hosted SearXNG) for its own site; directories and social networks are never taken for it; a website found this way is marked as such. Running again looks up earlier waiting prospects too, once each. | **Done** |
 | LF-5 | **Review**: everyone sees prospects, best fit first, with filters. Accept (becomes a lead) or dismiss (hidden; can be restored), one at a time or in bulk. Already-a-lead and blocked businesses are recognised. | **Done** |
 
 **Phase 5 decisions (agreed 2026-12-08)**
@@ -219,6 +220,7 @@ customer without a person.
 |---|---|
 | What it looks for | **Companies (B2B)** with public business contacts, not named individuals. |
 | Sources | **Free only:** OpenStreetMap (Nominatim to find the place, Overpass to find businesses) and each company's own website. No scraping of LinkedIn, Instagram or search-engine results; no paid data. |
+| Web search (agreed 2026-12-08, after the first live run: 28 of 29 IT companies in Madhapur had no website on OpenStreetMap) | **Self-hosted SearXNG**, part of the stack, asking DuckDuckGo and Yahoo. Used only to find a company's own website address; the results pages and directory listings themselves are not read or stored. No paid search API. |
 | Reaching the CRM | **A prospects queue.** A person accepts (it becomes a lead) or dismisses. Nothing becomes a lead on its own. |
 | Who does what | Admins set up and run searches (they reach outside services). Everyone reviews prospects; an accepted prospect becomes the accepting person's lead, or goes to the pool when an admin accepts with automatic assignment on. |
 | Personal data | Only business contacts are kept: role addresses or ones named after the business; addresses that look like a person's are dropped. A business on the block list is skipped and its contact details are not stored. |

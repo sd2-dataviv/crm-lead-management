@@ -5,6 +5,8 @@
   the way the real app behind WorkflowHub does.
 - OpenStreetMap: GET /nominatim/search (place search) and POST /overpass
   (business search), with three fixed coaching centres in Hyderabad.
+- SearXNG: GET /searxng/search?format=json, which knows one of them has a
+  website (behind a directory listing, as real results are).
 
     python fake_services.py <port>
 """
@@ -37,6 +39,14 @@ BUSINESSES = [
 ]
 
 
+WEB_RESULTS = {
+    "Sunrise Tutorials": [
+        {"url": "https://www.justdial.com/Hyderabad/Sunrise-Tutorials", "title": "Sunrise Tutorials - Justdial"},
+        {"url": "https://sunrisetutorials.example/courses", "title": "Courses | Sunrise Tutorials"},
+    ],
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
         if self.path == "/health":
@@ -44,6 +54,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/nominatim/search"):
             query = parse_qs(urlsplit(self.path).query).get("q", [""])[0].lower()
             return self._send(200, PLACES.get(query, []))
+        if self.path.startswith("/searxng/search"):
+            query = parse_qs(urlsplit(self.path).query).get("q", [""])[0]
+            name = query.split('"')[1] if query.count('"') >= 2 else query
+            return self._send(200, {"query": query, "results": WEB_RESULTS.get(name, [])})
         if not self.path.startswith("/api/v1/leads"):
             return self._send(404, {"detail": "Not found"})
         # In dev mode the CRM has no platform token; it still sends the app key.

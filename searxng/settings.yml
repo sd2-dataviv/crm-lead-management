@@ -1,0 +1,43 @@
+# SearXNG for the CRM's Lead Finder: a JSON search API for one caller (the
+# CRM's API, inside the stack). Everything not set here is SearXNG's default.
+# https://docs.searxng.org/admin/settings/
+use_default_settings:
+  engines:
+    # General web search only: finding a company's own website. Checked from
+    # the office network (2026-12-08): DuckDuckGo and Yahoo give good results;
+    # Google and Qwant deny access, Brave rate-limits, Bing returns unrelated
+    # pages. Re-check before adding one.
+    keep_only:
+      - duckduckgo
+      - yahoo
+
+general:
+  instance_name: "CRM Lead Finder search"
+  enable_metrics: false
+
+server:
+  # Replaced at start by SEARXNG_SECRET (see crm-entrypoint.sh).
+  secret_key: "ultrasecretkey"
+  # Only the CRM's API reaches this instance; the bot limiter is for public instances.
+  limiter: false
+  public_instance: false
+  image_proxy: false
+
+search:
+  safe_search: 1
+  # The CRM asks for JSON; html stays for a person debugging inside the stack.
+  formats:
+    - html
+    - json
+
+outgoing:
+  request_timeout: 6.0
+  max_request_timeout: 10.0
+
+# Two engines, so one that blocks or slows down does not stop lookups.
+# (Yahoo is off in SearXNG's defaults; keep_only alone does not switch it on.)
+engines:
+  - name: duckduckgo
+    disabled: false
+  - name: yahoo
+    disabled: false

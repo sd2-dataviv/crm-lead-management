@@ -56,7 +56,7 @@ cd backend
 | Bulk (phase 4) | users refused; assign, re-assign (unchanged counted), stage change needing a reason with nothing moved without one, unknown ids counted, task to each owner, delete needing `confirm`; automatic assignment of a selection and the empty-pool refusal; a bad owner refused before anything changes; "select all" ids honour the filters; every action audited | WP-3 |
 | Reports (phase 4) | trend totals (new, passed review, converted, lost, won value); source rates, won value and days to convert; per-person rows; a user's report limited to their leads and their row; time in stage from backdated history (median, usual, stuck leads); forecast win chance and weighted value; "too little history" says so | WP-4 |
 | ai-marketing-os sync | leads arrive with stage, score, qualifier, creation date, links and next action as a task; the call carries the admin's token and the app key to `…/api/v1/leads`; a re-sync adds nothing; a person already here is linked (blanks filled, stage kept) and recognised next time; erased people skipped; a full page of 500 is fetched again per stage; new leads auto-assigned, and only unscored ones queued for AI scoring; 403, timeout and malformed answers explained and audited; automatic sync only when due, never when set to 0, "not connected" without the address; users refused | WP-5 |
-| Lead Finder (phase 5) | a run finds named businesses with the chosen tags inside the area's box; nameless ones skipped; the website's home and one contact page read (never images), role and business-named emails kept and a founder's or staff member's dropped, phone from `tel:`; a website on the office network refused, robots.txt "no" honoured, an unreachable robots.txt means no, a dead domain is "unreachable"; a business already a lead linked, a blocked one kept without its details; the AI rates fit against the profile with contacts scrubbed and a manipulation attempt flagged, out-of-range answers rejected; best fit first and the fit filter; running again shows nothing twice; accepting makes the accepting user's lead (source, score, notes, OpenStreetMap link) once only, an admin's goes to the pool with assignment on, one that became a lead meanwhile is linked; dismiss, restore; removing a search keeps decisions; unknown place, too large an area, 429, a busy server retried then reported, switched off; custom tags validated and keywords escaped; no AI jobs with AI off; searches admin-only, prospects for everyone; 11 kinds of non-public address refused, including a redirect into the LAN | LF-1 … LF-5 |
+| Lead Finder (phase 5) | a run finds named businesses with the chosen tags inside the area's box; nameless ones skipped; the website's home and one contact page read (never images), role and business-named emails kept and a founder's or staff member's dropped, phone from `tel:`; a website on the office network refused, robots.txt "no" honoured, an unreachable robots.txt means no, a dead domain is "unreachable"; a business already a lead linked, a blocked one kept without its details; the AI rates fit against the profile with contacts scrubbed and a manipulation attempt flagged, out-of-range answers rejected; best fit first and the fit filter; running again shows nothing twice; accepting makes the accepting user's lead (source, score, notes, OpenStreetMap link) once only, an admin's goes to the pool with assignment on, one that became a lead meanwhile is linked; dismiss, restore; removing a search keeps decisions; unknown place, too large an area, 429, a busy server retried then reported, switched off; custom tags validated and keywords escaped; no AI jobs with AI off; searches admin-only, prospects for everyone; 11 kinds of non-public address refused, including a redirect into the LAN; **web search**: a result is the company's own site only when its domain is spelt from the name or the page carries the full name (16 cases: directories, registers, a florist sharing a word, generic-word domains refused); a company without a website gets the site's home address, which is then read and marked "web search"; asked once per company; running again looks up earlier waiting prospects and rates them again; SearXNG unreachable, refusing JSON or not answering JSON stops web search without failing the run | LF-1 … LF-6 |
 | Delete | lead and timeline removed; 404s for missing ids on every route | FR-14 |
 
 ## Build checks (frontend)
@@ -76,7 +76,7 @@ npm run e2e
 
 Seventeen journeys, about a minute, against an API started by the test runner (dev mode, a fresh SQLite file),
 a Vite server, and stand-ins for the outside services (`e2e/fake_services.py`: ai-marketing-os with two fixed
-leads, and OpenStreetMap with three coaching centres in Hyderabad):
+leads, OpenStreetMap with three coaching centres in Hyderabad, and SearXNG):
 
 1. An admin adds a lead, qualifies it, logs a call, marks it contacted, then lost with a reason.
 2. A user sees only their own lead, with no Export, Import, Settings, owner picker, Delete or Erase. Opening
@@ -98,7 +98,8 @@ leads, and OpenStreetMap with three coaching centres in Hyderabad):
 14. An admin syncs from ai-marketing-os in Settings: two leads arrive with their score and next-action task;
     syncing again from the Leads page adds nothing.
 15. A user has no sync button, and the sync endpoint refuses them.
-16. An admin adds a Lead Finder search, runs it, sees three rated prospects with links to OpenStreetMap, accepts
+16. An admin adds a Lead Finder search, runs it, sees three rated prospects with links to OpenStreetMap (and
+    a stand-in SearXNG: one website found by web search, behind a directory listing, and marked so), accepts
     one (it appears under Accepted and on the Leads page, its timeline saying where it came from) and dismisses
     another.
 17. A user sees the Lead Finder but cannot add or run searches.
@@ -282,6 +283,15 @@ Found and fixed during this pass:
   Fixed: "New search" looked disabled while the page was still loading; an address that is only the city was
   shown twice.
 - **Postgres:** the backend suite also passes against Postgres 16.
+- **Web search, live** (self-hosted SearXNG in the Docker stack, DuckDuckGo and Yahoo): **Run again** on "IT
+  companies in Madhapur" looked up the 27 waiting companies without a website in about two minutes and found 6:
+  sine90.online, trigeo.ai, globallogictechnologies.in, kapstonservices.com, apexcovantage.com,
+  cadvisionengineers.com, all checked by hand as the right companies, with no directory or look-alike sites.
+  Five were read (Kapston's robots.txt says no), four gave a business email, and the AI's re-ratings moved
+  from name-only guesses to reasons from the sites (Sine90 55 → 85, Trigeo 45 → 80, CADVision 40 → 80; Global
+  Logic → 0, a 30,000-person multinational). Fixed from what it showed: a prospect waiting for a new rating
+  did not show as "rating…", so the page stopped checking; a florist sharing a word with "Lotus Academy" was
+  taken for its site in a unit case, so the domain must now be spelt from the company's own name.
 
 ## Not covered
 
@@ -302,6 +312,9 @@ Found and fixed during this pass:
   ai-marketing-os → Sync now.
 - **The Lead Finder from WorkflowHub.** It needs outbound internet access from the app's containers, which was
   not checked. First check after upload: run a small search (one kind of business, one district).
+- **Web search from WorkflowHub, and over time.** SearXNG asks DuckDuckGo and Yahoo as a browser would; they
+  may answer differently, or block it, from WorkflowHub's network or after heavy use. First check after
+  upload: the System page's "Web search (SearXNG)" line, then a run's "Web search found …" note.
 - **OpenStreetMap coverage.** Many Indian businesses have no website, email or phone there; how many prospects
   are worth contacting depends heavily on the area and kind of business.
 - **Duplicate dismissals are not stored.** A pair an admin decides is not a duplicate keeps being shown.

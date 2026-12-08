@@ -126,6 +126,12 @@ class Settings(BaseSettings):
     DISCOVERY_TIMEOUT_SECONDS: float = 15
     #: The most businesses one search may bring back.
     DISCOVERY_MAX_RESULTS: int = 300
+    #: Web search (self-hosted SearXNG) for companies OpenStreetMap lists without a
+    #: website. Docker sets SEARXNG_URL to the stack's `searxng` service; blank = off.
+    SEARXNG_URL: str = ""
+    DISCOVERY_WEB_SEARCH: bool = True
+    #: The most web searches one run makes (each asks real search engines).
+    DISCOVERY_WEB_SEARCH_MAX: int = 60
 
     @property
     def discovery_user_agent(self) -> str:

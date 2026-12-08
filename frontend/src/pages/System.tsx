@@ -7,7 +7,7 @@ import { ErrorState, InlineNotice, LoadingBlock, Modal, PageHeader, Spinner, use
 
 const CHECK_LABELS: Record<string, string> = {
   database: 'Database', schema: 'Database schema', auth_service: 'WorkflowHub sign-in service', backups: 'Backups',
-  ai: 'AI model server',
+  ai: 'AI model server', web_search: 'Web search (SearXNG)',
 }
 
 const size = (n: number) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} kB`)

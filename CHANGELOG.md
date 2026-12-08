@@ -18,6 +18,17 @@
 - Migration `0006` adds the `prospect_searches` and `prospects` tables. New settings: `DISCOVERY_ENABLED`,
   `DISCOVERY_CONTACT`, `DISCOVERY_FETCH_WEBSITES`, `NOMINATIM_URL`, `OVERPASS_URL` and limits.
 
+### Lead Finder: web search (self-hosted SearXNG)
+
+- Companies OpenStreetMap lists without a website get a web search for their own site, which is then read like
+  any other. A new `searxng` service in the stack (no ports) asks DuckDuckGo and Yahoo. Directory, social and
+  register results are skipped; a result counts only when its domain is spelt from the company's name or the
+  page carries the full name. Such websites are marked *found by web search*.
+- **Run again** also looks up earlier prospects still waiting without a website, once per company, and has
+  the AI rate the ones that got one again.
+- If SearXNG is down or an engine blocks it, the run carries on without it and says why. The System page
+  checks it. New settings: `SEARXNG_URL`, `DISCOVERY_WEB_SEARCH`, `DISCOVERY_WEB_SEARCH_MAX`.
+
 ### Leads from ai-marketing-os, live
 
 - The CRM pulls new leads from ai-marketing-os over WorkflowHub (`uses: marketing-os` in `node.yaml`), as the

@@ -16,7 +16,7 @@ from app.db.session import get_db
 from app.models.discovery import Prospect, ProspectSearch
 from app.models.org import User
 from app.services import audit
-from app.services.finder import osm, runs
+from app.services.finder import osm, runs, web_search
 
 router = APIRouter(prefix="/finder", tags=["lead finder"])
 
@@ -86,6 +86,8 @@ class ProspectOut(BaseModel):
     email: str
     phone: str
     website_status: str
+    website_source: str
+    web_searched: bool
     about: str
     fit_score: float | None
     fit_reason: str
@@ -152,6 +154,7 @@ def options(user: User = Depends(get_current_user)):
     return {
         "enabled": runs.enabled(),
         "fetch_websites": settings.DISCOVERY_FETCH_WEBSITES,
+        "web_search": web_search.enabled(),
         "max_results": settings.DISCOVERY_MAX_RESULTS,
         "attribution": osm.ATTRIBUTION,
         "categories": [{"key": k, "label": c.label} for k, c in osm.CATEGORIES.items()]

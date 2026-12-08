@@ -130,6 +130,8 @@ See [.env.example](.env.example).
 | `DISCOVERY_ENABLED` | `true` | The Lead Finder. Needs outbound internet access from the server. |
 | `DISCOVERY_CONTACT` | *(blank)* | An address or URL where OpenStreetMap's operators can reach you; added to the User-Agent, as their usage policy asks. |
 | `DISCOVERY_FETCH_WEBSITES` | `true` | Read each found company's website (robots.txt honoured). `false`: OpenStreetMap's details only. |
+| `DISCOVERY_WEB_SEARCH`, `DISCOVERY_WEB_SEARCH_MAX` | `true`, 60 | Web search for the websites of companies OpenStreetMap lists without one; at most this many searches per run. |
+| `SEARXNG_URL` | `http://searxng:8080` in Docker, else blank | The self-hosted SearXNG the web search asks. Blank = no web search. |
 | `NOMINATIM_URL`, `OVERPASS_URL` | the public OpenStreetMap servers | Place search, and one or more business-search (Overpass) servers, comma-separated, tried in turn when one is busy. |
 | `DISCOVERY_MAX_RESULTS`, `DISCOVERY_DELAY_SECONDS`, `DISCOVERY_TIMEOUT_SECONDS` | 300, 1, 15 | Most businesses per run; pause between requests to one service or website; per-request timeout. |
 | `VITE_CURRENCY` (frontend build) | ₹ | |
@@ -201,19 +203,25 @@ Finds **companies** that could buy from you, for a person to accept or dismiss. 
 1. An admin adds a **search** (Lead Finder → New search): a kind of business (coaching centres, IT companies,
    clinics, hotels … or custom OpenStreetMap tags), a place ("Kukatpally, Hyderabad"), optional words the name
    must contain, and **who is a good customer** in plain words.
-2. **Run** asks OpenStreetMap for named businesses of that kind in that place, then reads each one's own website
-   for what it does and its business contacts. The local AI rates each one's fit (0–100) against the
-   description, with a reason.
+2. **Run** asks OpenStreetMap for named businesses of that kind in that place. For those OpenStreetMap lists
+   without a website, a **web search** (self-hosted SearXNG) looks for the company's own site. Then each
+   website is read for what the business does and its business contacts, and the local AI rates each one's
+   fit (0–100) against the description, with a reason. **Run again** also looks up websites for earlier
+   prospects still waiting without one (once per company).
 3. Everyone can review the **prospects**: best fit first, filter by fit, search, or "has email or phone".
    **Accept** makes a lead (source *Lead Finder*) owned by whoever accepted it; when an admin accepts with
    automatic assignment on, the pool gets it. **Dismiss** hides it for good (it can be restored).
 
 Rules it keeps:
 
-- **Sources:** OpenStreetMap and the companies' own websites only. No LinkedIn, Instagram or Google results,
-  no paid data.
-- **Polite:** at most one request a second to OpenStreetMap, an identifying User-Agent (set
-  `DISCOVERY_CONTACT`), robots.txt honoured, at most three pages per website.
+- **Sources:** OpenStreetMap and the companies' own websites. Web search is used only to find a company's
+  website address: results from directories, social networks, job boards and company registers (Justdial,
+  IndiaMART, LinkedIn, ZaubaCorp …) are skipped, never read or stored, and a result counts only when its
+  domain is spelt from the company's name ("trigeo.ai" for Trigeo Technologies) or the page carries the full
+  name. Such websites are marked *found by web search*, so people check them. No paid data.
+- **Polite:** at most one request a second to OpenStreetMap, a web search every two seconds or so (at most
+  `DISCOVERY_WEB_SEARCH_MAX` per run), an identifying User-Agent (set `DISCOVERY_CONTACT`), robots.txt
+  honoured, at most three pages per website.
 - **Business contacts only:** role addresses (info@, sales@, admissions@ …) or ones named after the business;
   addresses that look like a person's are dropped. Phone numbers only from the site's own `tel:` links or
   OpenStreetMap.
@@ -222,8 +230,16 @@ Rules it keeps:
 - **No repeats:** a business is never shown twice, whether accepted, dismissed or already a lead. Ones already
   in the CRM (same email, phone or name) are linked; ones on the block list are skipped and their details dropped.
 
-Expect gaps: in India many businesses on OpenStreetMap have no website, email or phone. Smaller areas and
-specific kinds of business give better results. Data © OpenStreetMap contributors (ODbL); each prospect links
+Expect gaps: in India many businesses on OpenStreetMap have no website, email or phone; web search fills in
+some websites (about one in four for IT companies in Madhapur), not all. Smaller areas and specific kinds of
+business give better results.
+
+**Web search (SearXNG).** The stack runs SearXNG as its own service (`searxng/`; no ports, only the API talks
+to it). It asks DuckDuckGo and Yahoo, the engines that answered properly from our network (Google and Qwant
+refused, Bing returned unrelated pages, Brave rate-limited). SearXNG queries those engines the way a browser
+does, not through an official API, so an engine can slow down or block it; a run then carries on without web
+search and its card says why. The System page shows whether SearXNG is up. `SEARXNG_URL=` (blank) or
+`DISCOVERY_WEB_SEARCH=false` turns it off. Data © OpenStreetMap contributors (ODbL); each prospect links
 to its source.
 
 ## Running it in production

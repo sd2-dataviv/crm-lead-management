@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.models.ai import AIJob
 from app.models.discovery import Prospect
 from app.models.ops import Suppression
-from app.services.finder import osm, runs, website
+from app.services.finder import osm, runs, web_search, website
 from tests.conftest import USER
 
 API = "/api/v1/finder"
@@ -96,6 +96,7 @@ def net(client, monkeypatch, db):
     monkeypatch.setattr(settings, "DISCOVERY_FETCH_WEBSITES", True)
     monkeypatch.setattr(runs, "_spawn", runs.run)  # run inline
     monkeypatch.setattr(settings, "OVERPASS_URL", "https://overpass.one/api")
+    monkeypatch.setattr(settings, "SEARXNG_URL", "")  # web search is off unless a test turns it on
     osm._areas.clear()
     osm._preferred["url"] = ""
     return fake
@@ -382,3 +383,152 @@ def test_without_a_website_the_fit_is_capped(client, net, fake_llm):
     ai_jobs.run_pending()
     assert prospects(client)["items"][0]["fit_score"] == 60
 
+
+
+# ---------------------------------------------------------------- web search (SearXNG)
+SUNRISE = b"""<html><head><title>Sunrise Tutorials</title>
+<meta name="description" content="Maths and science coaching for classes 8 to 12."></head>
+<body><a href="mailto:hello@sunrisetutorials.example">Write to us</a></body></html>"""
+
+
+class FakeSearch:
+    """SearXNG's /search, answering by the company name in the query."""
+
+    def __init__(self):
+        self.answers = {
+            "Sunrise Tutorials": [
+                {"url": "https://www.justdial.com/Hyderabad/Sunrise-Tutorials", "title": "Sunrise Tutorials - Justdial"},
+                {"url": "https://in.linkedin.com/company/sunrise-tutorials", "title": "Sunrise Tutorials | LinkedIn"},
+                {"url": "https://www.sunrisetutorials.example/about-us", "title": "About Sunrise Tutorials"},
+            ],
+            "Lotus Academy": [
+                {"url": "https://www.indiamart.com/lotus-academy", "title": "Lotus Academy, Hyderabad"},
+                {"url": "https://lotusflowers.example", "title": "Lotus flowers for every occasion"},
+            ],
+        }
+        self.queries: list[str] = []
+        self.reply: httpx.Response | Exception | None = None
+
+    def get(self, url, params):
+        assert url == "http://searxng.test:8080/search" and params["format"] == "json"
+        self.queries.append(params["q"])
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        if self.reply is not None:
+            return self.reply
+        name = params["q"].split('"')[1]
+        return httpx.Response(200, json={"results": self.answers.get(name, [])})
+
+
+@pytest.fixture
+def searx(net, monkeypatch):
+    fake = FakeSearch()
+    monkeypatch.setattr(web_search, "_get", fake.get)
+    monkeypatch.setattr(settings, "SEARXNG_URL", "http://searxng.test:8080")
+    monkeypatch.setattr(settings, "DISCOVERY_WEB_SEARCH", True)
+    net.elements = net.elements + [element(7, "Sunrise Tutorials", amenity="training", **{"addr:city": "Hyderabad"}),
+                                   element(8, "Lotus Academy", amenity="training")]
+    net.sites.update({
+        "https://www.sunrisetutorials.example/robots.txt": (404, HTML, b""),
+        "https://www.sunrisetutorials.example": (200, HTML, SUNRISE),
+    })
+    return fake
+
+
+@pytest.mark.parametrize(("name", "url", "title", "own"), [
+    ("Trigeo Technologies", "https://trigeo.ai/", "Trigeo", True),
+    ("Sine90 Software Labs Pvt Ltd", "https://www.sine90.online/contact", "", True),
+    ("Trigeo Technologies", "https://www.justdial.com/Hyderabad/Trigeo-Technologies", "Trigeo Technologies", False),
+    ("Trigeo Technologies", "https://www.zaubacorp.com/company/TRIGEO", "TRIGEO TECHNOLOGIES PVT LTD", False),
+    ("Maventus Solutions", "https://www.cloudsolutions.example", "Cloud solutions", False),  # only generic words
+    ("ABC Tutorials", "https://abc-online.example", "Home", False),  # too short to tell
+    ("Raj Kumar Classes", "https://www.rajkumarclasses.example", "Welcome", True),
+    ("Lotus Academy", "https://lotusflowers.example", "Lotus flowers", False),  # a florist, not the academy
+    ("Lotus Academy", "https://lotusacademy.example", "Home", True),
+    ("Lotus Academy", "https://lotus-hyd.example", "Lotus Academy, Ameerpet", True),
+    ("Unwired Labs", "https://unwiredlabs.com/", "Location API", True),
+    ("Trigeo Technologies", "https://trigeo-tech.co.in/", "", True),
+    ("Bright Future Classes", "https://brightfuture.example", "", True),
+    ("Bright Future Classes", "https://hyderabadnews.example/coaching", "Bright Future Classes opens a branch", False),
+    ("Lotus Academy", "https://lotus-ameerpet.example", "", False),  # a place word it cannot vouch for…
+    ("Lotus Academy", "https://lotus-ameerpet.example", "Lotus Academy | Ameerpet", True),  # …unless the page says so
+])
+def test_a_search_result_must_look_like_the_company_s_own_site(name, url, title, own):
+    assert web_search.matches(name, url, title) is own
+
+
+def test_a_company_without_a_website_gets_one_from_web_search(client, net, searx, fake_llm):
+    search = new_search(client)
+    client.post(f"{API}/searches/{search['id']}/run")
+    done = client.get(f"{API}/searches").json()[0]
+    assert done["run_status"] == "done", done["run_error"]
+    counts = done["run_counts"]
+    # The four without a website in OpenStreetMap were looked up; two were found.
+    assert counts["lookups_total"] == counts["lookups_done"] == 4
+    assert counts["websites_found"] == 1  # Lotus Academy's results were a directory and a florist
+    assert '"Sunrise Tutorials" Hyderabad' in searx.queries
+    assert not any("Bright Future" in q for q in searx.queries)
+
+    found = by_name(prospects(client))
+    sunrise = found["Sunrise Tutorials"]
+    # The home page of the site, not the page the search pointed at; then read like any other.
+    assert sunrise["website"] == "https://www.sunrisetutorials.example"
+    assert sunrise["website_source"] == "web search" and sunrise["web_searched"]
+    assert sunrise["email"] == "hello@sunrisetutorials.example"
+    assert "classes 8 to 12" in sunrise["about"]
+    assert found["Bright Future Classes"]["website_source"] == "openstreetmap"
+    assert not found["Bright Future Classes"]["web_searched"]  # it had one: no search
+    nothing = found["Existing Coaching"]
+    assert nothing["website"] == "" and nothing["website_source"] == "" and nothing["web_searched"]
+
+
+def test_web_search_is_asked_once_per_company(client, net, searx):
+    search = new_search(client)
+    client.post(f"{API}/searches/{search['id']}/run")
+    asked = len(searx.queries)
+    client.post(f"{API}/searches/{search['id']}/run")
+    assert len(searx.queries) == asked
+    assert client.get(f"{API}/searches").json()[0]["run_counts"]["lookups_total"] == 0
+
+
+def test_running_again_looks_up_earlier_finds(client, net, searx, monkeypatch, fake_llm):
+    monkeypatch.setattr(settings, "SEARXNG_URL", "")
+    search = new_search(client)
+    client.post(f"{API}/searches/{search['id']}/run")
+    assert by_name(prospects(client))["Sunrise Tutorials"]["website"] == ""
+    assert searx.queries == []
+    ai_jobs.run_pending()
+
+    monkeypatch.setattr(settings, "SEARXNG_URL", "http://searxng.test:8080")
+    client.post(f"{API}/searches/{search['id']}/run")
+    counts = client.get(f"{API}/searches").json()[0]["run_counts"]
+    assert counts["new"] == 0 and counts["websites_found"] == 1
+    sunrise = by_name(prospects(client))["Sunrise Tutorials"]
+    assert sunrise["website"] == "https://www.sunrisetutorials.example" and sunrise["email"]
+    # Rated again, now with what its website says; the page shows it is waiting for that.
+    assert counts["fit_queued"] == 1
+    assert prospects(client)["rating_pending"] == 1
+    ai_jobs.run_pending()
+    assert prospects(client)["rating_pending"] == 0
+
+
+@pytest.mark.parametrize(("reply", "says"), [
+    (httpx.ConnectError("refused"), "could not be reached"),
+    (httpx.Response(403, text="Forbidden"), "search.formats"),
+    (httpx.Response(200, text="<html>not json</html>"), "not JSON"),
+])
+def test_web_search_trouble_does_not_spoil_the_run(client, net, searx, reply, says):
+    searx.reply = reply
+    search = new_search(client)
+    client.post(f"{API}/searches/{search['id']}/run")
+    done = client.get(f"{API}/searches").json()[0]
+    assert done["run_status"] == "done"
+    assert says in done["run_counts"]["web_search_error"]
+    assert len(searx.queries) == 1  # it stopped asking
+    assert done["run_counts"]["new"] == 7
+
+
+def test_options_say_whether_web_search_is_on(client, net, searx, monkeypatch):
+    assert client.get(f"{API}/options").json()["web_search"] is True
+    monkeypatch.setattr(settings, "DISCOVERY_WEB_SEARCH", False)
+    assert client.get(f"{API}/options").json()["web_search"] is False

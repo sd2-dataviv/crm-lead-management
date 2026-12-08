@@ -101,3 +101,15 @@ class Prospect(Base, IdMixin, TimestampMixin):
     dismiss_reason: Mapped[str] = mapped_column(String(300), default="", nullable=False)
     #: The raw source tags we used, kept for checking where a field came from.
     source_data: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+
+    @property
+    def website_source(self) -> str:
+        """Where the website came from: "openstreetmap", "web search", or "" (none)."""
+        if not self.website:
+            return ""
+        return (self.source_data or {}).get("website_from") or "openstreetmap"
+
+    @property
+    def web_searched(self) -> bool:
+        """A web search for its website was made (found or not)."""
+        return bool((self.source_data or {}).get("web_searched"))

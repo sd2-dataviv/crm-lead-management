@@ -283,13 +283,17 @@ function SearchCard({ s, isAdmin, busy, active, onShow, onRun, onEdit, onDelete 
         {s.run_status === 'running' ? (
           <span className="flex items-center gap-1.5"><Spinner className="h-3 w-3" />
             {c.found == null ? `Searching ${s.area}…` : c.websites_total
-              ? `Found ${c.found}; reading websites ${c.websites_done ?? 0} of ${c.websites_total}…` : `Found ${c.found}…`}
+              ? `Found ${c.found}; reading websites ${c.websites_done ?? 0} of ${c.websites_total}…`
+              : c.lookups_total
+                ? `Found ${c.found}; looking up websites ${c.lookups_done ?? 0} of ${c.lookups_total}…` : `Found ${c.found}…`}
           </span>
         ) : s.run_status === 'failed' ? (
           <span className="text-red-700 dark:text-red-300">Last run failed: {s.run_error}</span>
         ) : s.run_status === 'done' ? (
           <span>Ran {relativeTime(s.run_finished_at ?? s.run_started_at ?? s.created_at)}: {c.found ?? 0} found, {c.new ?? 0} new
-            {c.in_crm ? `, ${c.in_crm} already in the CRM` : ''}{c.known ? `, ${c.known} seen before` : ''}.</span>
+            {c.in_crm ? `, ${c.in_crm} already in the CRM` : ''}{c.known ? `, ${c.known} seen before` : ''}.
+            {c.lookups_total ? ` Web search found ${c.websites_found ?? 0} website${c.websites_found === 1 ? '' : 's'} for ${c.lookups_done ?? 0} looked up.` : ''}
+            {c.web_search_error && <span className="block text-amber-700 dark:text-amber-300">Web search stopped: {c.web_search_error}</span>}</span>
         ) : <span className="text-ink-400">Not run yet.</span>}
       </div>
       <div className="mt-auto flex items-center gap-2 pt-1">
@@ -325,11 +329,20 @@ function ProspectRow({ p, status, busy, checked, onCheck, onAccept, onDismiss, o
               <Globe className="h-3 w-3" /> {host(p.website)}
             </a>
           )}
+          {p.website_source === 'web search' && (
+            <span className="text-ink-400" title="OpenStreetMap lists no website; this one came from a web search for the name. Check it is theirs.">
+              found by web search
+            </span>
+          )}
           <a href={p.source_url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-ink-500 hover:underline">
             <ExternalLink className="h-3 w-3" /> OpenStreetMap
           </a>
         </p>
-        {SITE_NOTE[p.website_status] && <p className="text-caption text-ink-400">{SITE_NOTE[p.website_status]}</p>}
+        {SITE_NOTE[p.website_status] && (
+          <p className="text-caption text-ink-400">
+            {p.website_status === 'none' && p.web_searched ? 'No website listed, and web search found none' : SITE_NOTE[p.website_status]}
+          </p>
+        )}
       </td>
       <td className="max-w-[380px] px-3 py-3">
         <FitBar score={p.fit_score} />
@@ -429,7 +442,12 @@ function SearchModal({ search, options, onClose, onSaved }: {
             placeholder="What you sell, and what a business that needs it looks like. E.g. “We sell an online test-series platform. Good fits are coaching centres for JEE/NEET with 100+ students; not home tutors.”" />
           <span className="text-caption text-ink-500">The AI rates each company against this. You can change it later and re-rate.</span></label>
       </div>
-      {!options.fetch_websites && <div className="mt-3"><InlineNotice tone="info">Reading websites is switched off on this server, so only OpenStreetMap's details are used.</InlineNotice></div>}
+      {!options.fetch_websites ? (
+        <div className="mt-3"><InlineNotice tone="info">Reading websites is switched off on this server, so only OpenStreetMap's details are used.</InlineNotice></div>
+      ) : options.web_search && (
+        <p className="mt-3 text-caption text-ink-500">Companies OpenStreetMap lists without a website get a web search for their own site
+          (at most a few dozen per run, a couple of seconds each).</p>
+      )}
       {error && <div className="mt-3"><InlineNotice tone="error">{error}</InlineNotice></div>}
     </Modal>
   )

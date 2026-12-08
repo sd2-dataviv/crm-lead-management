@@ -62,6 +62,7 @@ backend/app/
   services/marketing_os_import.py   ai-marketing-os lead records → CRM leads (file copy and live sync)
   services/marketing_os_sync.py     fetches the admin's leads from ai-marketing-os over WorkflowHub
   services/finder/osm.py            Lead Finder: places and businesses from OpenStreetMap
+  services/finder/web_search.py     Lead Finder: finds a company's own website with SearXNG (directories skipped)
   services/finder/website.py        Lead Finder: reads a company's own website (public addresses only, robots.txt)
   services/finder/runs.py           Lead Finder: a search run, accept / dismiss / restore
   models/lead.py         Lead, LeadActivity, LeadTask
@@ -292,8 +293,10 @@ at head and refuses to start otherwise; `python -m app.cli migrate` then runs as
                             │ 1. Nominatim: place → bounding box (cached)
                             │ 2. Overpass: named businesses with the chosen tags in the box
                             │ 3. new ones → prospects (already a lead → in_crm; block list → blocked)
-                            │ 4. each website: robots.txt, home + ≤2 contact/about pages
-                            │ 5. AI queue: one prospect_fit job each (lowest priority)
+                            │ 4. no website? SearXNG (searxng service) → the company's own site, if any;
+                            │    also earlier waiting ones of this search, once each
+                            │ 5. each website: robots.txt, home + ≤2 contact/about pages
+                            │ 6. AI queue: one prospect_fit job each (lowest priority)
                             ▼
  everyone ── Accept ──▶ a lead (source "discovery", owner = who accepted, or the pool)
           └─ Dismiss ──▶ hidden; never shown again unless restored
@@ -334,6 +337,7 @@ at head and refuses to start otherwise; `python -m app.cli migrate` then runs as
 |---|---|
 | **Push intake instead of pulling from an inbox** | The original read `engagement_items` in the same database. A standalone CRM must not reach into another app's DB at runtime, so the marketing app (or anything else) posts its triaged items. The promotion threshold and merge rule are unchanged. |
 | **Pull from ai-marketing-os over WorkflowHub's app API** (after phase 4) | ai-marketing-os exposes `list_leads` but cannot be changed to push. The CRM declares `uses: marketing-os` and calls it as the signed-in admin (`X-Auth-Token` + `X-Wfh-App-Key`), so it sees exactly what that admin may see in ai-marketing-os. No timer: a call needs a person's token, so a sync runs on **Sync now** or when an admin opens the app and the last one is older than `MARKETING_OS_SYNC_MINUTES`. The last sync is read from the audit log (failures count, so an outage is not retried on every page load). One sync at a time per process. ai-marketing-os returns at most 500 leads per call; a full page is fetched again stage by stage. |
+| **Lead Finder: web search through self-hosted SearXNG** (phase 5) | Most companies on OpenStreetMap in India list no website, and without one the AI has only a name to rate. SearXNG runs in the stack (no ports, no keys, no cost) and asks DuckDuckGo and Yahoo, the engines that answered properly from our network. It queries them as a browser would, not through an official API, so an engine may block it; the run then carries on without it and says so. Only the company's own website address is taken from the results: directory, social and register results are skipped, and a result counts only when its domain is spelt from the company's name, or the page carries the full name. A paid API (Brave, Google) would be steadier but was not wanted. |
 | **Lead Finder: free sources and a person in the loop** (phase 5) | OpenStreetMap and companies' own websites only: no scraping of social networks or search engines (terms of service, blocking, India's DPDP Act). Companies, not people: only role or business-named email addresses are kept. Everything waits as a prospect until a person accepts it, as with "the AI scores, a human qualifies". |
 | **Upstream state wins on arrival, the CRM's after** | A new lead keeps its ai-marketing-os stage, score and next action. A person already in the CRM is linked (timeline entry carrying the key; blanks filled), never overwritten. The key `marketing-os:lead:<id>` sits on the lead or that timeline entry, so a re-sync and the one-off file copy never create anyone twice. Leads that arrive scored are not re-scored by the CRM's AI. |
 | **Stage changes go through one endpoint** (`POST /leads/{id}/status`), not `PATCH` | Keeps "who qualified this" and the required reason impossible to bypass. |
@@ -409,14 +413,14 @@ at head and refuses to start otherwise; `python -m app.cli migrate` then runs as
 | `GET /api/v1/ai/calibration` | **Admin.** Score bands, AUC, monthly trend, threshold suggestion. |
 | `POST` / `GET /api/v1/ai/themes` | **Admin.** Run / read win-loss themes. |
 | `GET /api/v1/ai/duplicates` | **Admin.** Likely duplicate pairs across all leads. |
-| `GET /api/v1/finder/options` | Lead Finder on/off, kinds of business, limits, attribution. |
+| `GET /api/v1/finder/options` | Lead Finder on/off, website reading and web search on/off, kinds of business, limits, attribution. |
 | `GET /api/v1/finder/searches` | Saved searches with their last run (status, progress counts, error) and how many prospects wait. |
 | `POST` / `PATCH` / `DELETE /api/v1/finder/searches[/{id}]` | **Admin.** `{name, category, tags, area, keywords, fit_profile, max_results}`; removing drops its waiting prospects. |
 | `POST /api/v1/finder/searches/{id}/run` | **Admin.** Start a run in the background (202); 409 if one is running or the finder is off. |
 | `GET /api/v1/finder/prospects?status=&search_id=&q=&min_fit=&contact=&sort=fit\|name\|found` | Paged prospects with counts per status and how many still wait for the AI's rating. |
 | `POST /api/v1/finder/prospects/accept`, `…/dismiss`, `…/restore` | `{ids}` (dismiss also `reason`). Accept returns `{accepted, already_in_crm, blocked, skipped, lead_ids}`. |
 | `POST /api/v1/finder/prospects/rate` | **Admin.** `{ids}`: ask the AI to rate these again (e.g. after changing the description). |
-| `GET /health/ready` | Readiness: database, schema, sign-in service, backups, AI server; 503 only when the app cannot serve. |
+| `GET /health/ready` | Readiness: database, schema, sign-in service, backups, AI server, web search (SearXNG); 503 only when the app cannot serve. |
 | `GET /api/auth/platform-config` | `{sso_enabled, auth_mode}` — read by the platform's gateway. |
 | `POST /api/auth/platform-session` | Exchanges a platform token for the session details (user, role, organisation). |
 | `POST /api/auth/login` | `{email, password}` → checked by the platform; returns the same session details, with its token. |

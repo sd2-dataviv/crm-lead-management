@@ -318,10 +318,17 @@ test('an admin finds companies with the Lead Finder and accepts one as a lead', 
   const card = page.getByTestId('finder-search').filter({ hasText: 'Coaching in Hyderabad' })
   await card.getByRole('button', { name: 'Run' }).click()
   await expect(card.getByText(/3 found, 3 new/)).toBeVisible({ timeout: 15_000 })
+  await expect(card.getByText(/Web search found 1 website for 3 looked up/)).toBeVisible()
   // Rated by the (canned) AI, with its reason, and linked to OpenStreetMap.
   const row = page.getByRole('row').filter({ hasText: 'Nova JEE Academy' })
   await expect(row.getByText(/A business of the kind described/)).toBeVisible({ timeout: 15_000 })
   await expect(row.getByRole('link', { name: 'OpenStreetMap' })).toHaveAttribute('href', 'https://www.openstreetmap.org/node/7001')
+
+  // OpenStreetMap had no website for Sunrise Tutorials; web search found its own (not the directory).
+  const sunrise = page.getByRole('row').filter({ hasText: 'Sunrise Tutorials' })
+  await expect(sunrise.getByRole('link', { name: 'sunrisetutorials.example' })).toHaveAttribute('href', 'https://sunrisetutorials.example')
+  await expect(sunrise.getByText('found by web search')).toBeVisible()
+  await expect(row.getByText('No website listed, and web search found none')).toBeVisible()
 
   await row.getByRole('button', { name: 'Accept' }).click()
   await expect(page.getByText('1 added to Leads.')).toBeVisible()

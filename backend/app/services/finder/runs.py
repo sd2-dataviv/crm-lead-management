@@ -6,8 +6,11 @@ A run, in the background (one at a time per process):
 2. Each business not seen before becomes a prospect. One already in the CRM
    (same email, phone or name) is marked `in_crm` and linked to its lead; one
    on the block list is marked `blocked` and its contact details dropped.
-3. Each new prospect's own website is read (osm → website), for what it does
-   and its business contacts, and checked against the CRM and block list again.
+3. A prospect without a website in OpenStreetMap gets a web search (self-hosted
+   SearXNG) for its own site; earlier waiting ones from the same search too,
+   once. Then each website is read for what the business does and its
+   business contacts, and the prospect is checked against the CRM and block
+   list again.
 4. The AI rates how well each one fits the search's profile (background jobs
    on the AI queue, lowest priority).
 
@@ -35,7 +38,7 @@ from app.models.enums import LeadSource
 from app.models.lead import Lead
 from app.models.org import Organization, User
 from app.services import assignment, audit, leads_service, privacy
-from app.services.finder import osm, website
+from app.services.finder import osm, web_search, website
 
 logger = logging.getLogger("crm.finder")
 
@@ -177,6 +180,7 @@ def _run(db: Session, search: ProspectSearch) -> None:
     businesses = osm.find(label_tags, area, search.keywords, limit)
 
     counts = {"area": area.name, "found": len(businesses), "new": 0, "known": 0, "in_crm": 0, "blocked": 0,
+              "lookups_total": 0, "lookups_done": 0, "websites_found": 0,
               "websites_total": 0, "websites_done": 0, "fit_queued": 0}
     seen, names = set(), set()
     for ref, name in db.query(Prospect.source_ref, Prospect.name).filter(Prospect.organization_id == org_id):
@@ -202,8 +206,14 @@ def _run(db: Session, search: ProspectSearch) -> None:
         fresh.append(p)
     _progress(db, search, counts)
 
+    # Earlier finds of this search still waiting without a website get one lookup too.
+    earlier = (db.query(Prospect).filter(Prospect.search_id == search.id, Prospect.status == "new",
+                                         Prospect.website == "").all())
+    looked_up = _look_up_websites(db, search, counts, [p for p in fresh if p.status == "new" and not p.website]
+                                  + [p for p in earlier if p not in fresh])
+
     if settings.DISCOVERY_FETCH_WEBSITES:
-        todo = [p for p in fresh if p.website and p.status == "new"]
+        todo = [p for p in [*fresh, *looked_up] if p.website and p.status == "new" and not p.website_checked_at]
         counts["websites_total"] = len(todo)
         _progress(db, search, counts)
         for p in todo:
@@ -221,8 +231,40 @@ def _run(db: Session, search: ProspectSearch) -> None:
             counts["websites_done"] += 1
             _progress(db, search, counts)
 
-    counts["fit_queued"] = queue_fit(db, org_id, [p.id for p in fresh if p.status == "new"])
+    # New ones, and earlier ones whose website was just found (their rating had nothing to go on).
+    rate = [p.id for p in fresh if p.status == "new"] + [p.id for p in looked_up if p not in fresh and p.status == "new"]
+    counts["fit_queued"] = queue_fit(db, org_id, rate)
     _progress(db, search, counts)
+
+
+def _look_up_websites(db: Session, search: ProspectSearch, counts: dict, candidates: list[Prospect]) -> list[Prospect]:
+    """Web search for each candidate's own website, once per prospect. Returns those that got one."""
+    candidates = [p for p in candidates if not (p.source_data or {}).get("web_searched")]
+    if not web_search.enabled() or not candidates:
+        return []
+    candidates = candidates[: settings.DISCOVERY_WEB_SEARCH_MAX]
+    counts["lookups_total"] = len(candidates)
+    _progress(db, search, counts)
+    found: list[Prospect] = []
+    for i, p in enumerate(candidates):
+        if i:
+            web_search.pause()
+        try:
+            hit = web_search.find_website(p.name, p.city or search.area.split(",")[0])
+        except web_search.WebSearchUnavailable as exc:
+            # The run goes on without it; the card says why.
+            counts["web_search_error"] = str(exc)
+            break
+        data = {**(p.source_data or {}), "web_searched": True}
+        if hit:
+            p.website, p.website_status = hit["url"][:500], ""
+            data.update(website_from="web search", web_search_title=hit["title"], web_search_query=hit["query"])
+            counts["websites_found"] += 1
+            found.append(p)
+        p.source_data = data
+        counts["lookups_done"] += 1
+        _progress(db, search, counts)
+    return found
 
 
 def queue_fit(db: Session, organization_id: int, prospect_ids: list[int], trigger: str = "finder") -> int:
@@ -231,10 +273,16 @@ def queue_fit(db: Session, organization_id: int, prospect_ids: list[int], trigge
         return 0
     queued = 0
     for prospect_id in prospect_ids:
+        # Rated before? It waits for a new rating now (the page shows "rating…" and keeps
+        # checking); the old score stays on show until the new one replaces it. Saved
+        # together with the job, so the worker cannot finish first.
+        (db.query(Prospect).filter(Prospect.id == prospect_id, Prospect.fit_scored_at.is_not(None))
+         .update({Prospect.fit_scored_at: None}, synchronize_session=False))
         try:
             ai_jobs.enqueue(db, org, "prospect_fit", params={"prospect_id": prospect_id}, trigger=trigger)
             queued += 1
         except ai_jobs.AIUnavailable as exc:
+            db.rollback()
             logger.info("prospect rating stopped", extra={"fields": {"reason": str(exc)[:80]}})
             break
     return queued
